@@ -1,0 +1,25 @@
+{
+  "pep": [
+    {"name": "Rahul Gandhi",      "position": "Member of Parliament", "country": "IN", "source": "OpenSanctions"},
+    {"name": "Arvind Kejriwal",   "position": "Chief Minister",        "country": "IN", "source": "OpenSanctions"},
+    {"name": "Vladimir Putin",    "position": "President",             "country": "RU", "source": "OpenSanctions"},
+    {"name": "Xi Jinping",        "position": "President",             "country": "CN", "source": "OpenSanctions"},
+    {"name": "Imran Khan",        "position": "Former Prime Minister", "country": "PK", "source": "OpenSanctions"},
+    {"name": "Kim Jong Un",       "position": "Supreme Leader",        "country": "KP", "source": "OpenSanctions"}
+  ],
+
+  "ofac": [
+    {"name": "Dawood Ibrahim",    "country": "PK", "dob": "1955-12-26", "reason": "Global Terrorist",        "source": "OFAC_SDN"},
+    {"name": "Hafiz Saeed",       "country": "PK", "dob": "1950-06-05", "reason": "Terrorism Financing",     "source": "OFAC_SDN"},
+    {"name": "Al Qaeda Network",  "country": "AF", "dob": "",           "reason": "Terrorist Organization",  "source": "OFAC_SDN"},
+    {"name": "Viktor Bout",       "country": "RU", "dob": "1967-01-13", "reason": "Arms Trafficking",        "source": "OFAC_SDN"},
+    {"name": "El Chapo Guzman",   "country": "MX", "dob": "1957-04-04", "reason": "Drug Trafficking",        "source": "OFAC_SDN"}
+  ],
+
+  "un_sanctions": [
+    {"name": "Kim Yong Chol",     "country": "KP", "dob": "1947-02-01", "reason": "WMD Proliferation",      "source": "UN_Security_Council"},
+    {"name": "Bashar Al Assad",   "country": "SY", "dob": "1965-09-11", "reason": "Human Rights Violations", "source": "UN_Security_Council"},
+    {"name": "Mukhtar Hamid Shah","country": "PK", "dob": "1939-08-11", "reason": "Terrorism Financing",     "source": "UN_Security_Council"},
+    {"name": "Ibrahim Al Bakr",   "country": "IQ", "dob": "",           "reason": "ISIL Affiliation",        "source": "UN_Security_Council"}
+  ]
+}
