@@ -6,7 +6,9 @@ __pycache__/
 venv/
 ENV/
 env/
+kycagent_env/
 .env
+
 
 # OS
 .DS_Store
