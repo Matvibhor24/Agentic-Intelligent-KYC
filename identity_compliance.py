@@ -55,7 +55,7 @@ NAME_THRESHOLD  = 85    # RapidFuzz 0–100; below this = no match
 LIVENESS_FRAMES = 100    # webcam frames to capture for blink analysis
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
-LLM_API_KEY  = os.getenv("OPENROUTER_API_KEY", "")
+LLM_API_KEY  = os.getenv("LLM_EMPTY_KEY", "")
 LLM_MODEL    = os.getenv("LLM_MODEL", "meta-llama/llama-3.3-70b-instruct")
 
 # ── DATA — loaded once at import ────────────────────────────────────────────────
@@ -132,12 +132,156 @@ def _fuzzy_match(query: str, records: list) -> list:
     return [records[i] | {"score": s} for _, s, i in hits if s >= NAME_THRESHOLD]
 
 
+# ── DOCUMENT CONSISTENCY HELPERS ─────────────────────────────────────────────────
+
+ADDRESS_MATCH_THRESHOLD = 80   # fuzzy threshold for free-text address fields
+
+_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y")
+
+# Canonical field → list of aliases seen across all document types from the Dolphin agent.
+# First alias that is present in extracted_fields wins. Order matters: prefer the more
+# specific / unambiguous alias first.
+_FIELD_ALIASES: dict[str, list[str]] = {
+    "name": [
+        "Given name", "Surname",     # passport (combined below)
+        "Name", "Full Name",         # drivers_license, aadhaar, utility_bill, pan
+    ],
+    "date_of_birth": [
+        "Date of Birth", "DOB",      # passport / pan vs aadhaar
+    ],
+    "sex": [
+        "Sex", "Gender",             # passport vs aadhaar
+    ],
+    "address": [
+        "Address",                   # shared by most document types
+    ],
+}
+
+
+def _find_doc_image(name_stem: str) -> str | None:
+    """Return the first matching image path for a given filename stem, or None."""
+    for ext in ("jpg", "jpeg", "png"):
+        p = DATA_DIR / f"{name_stem}.{ext}"
+        if p.exists():
+            return str(p)
+    return None
+
+
+def _extract_canonical_field(fields: dict, canonical: str) -> str | None:
+    """
+    Resolve one canonical field name from a document's extracted_fields dict.
+
+    Passport names are stored as two fields ("Given name", "Surname") so they
+    are joined here. All other fields use a simple alias lookup.
+    """
+    if canonical == "name":
+        # Passport: combine Given name + Surname into one comparable string
+        given   = fields.get("Given name", "").strip()
+        surname = fields.get("Surname", "").strip()
+        if given or surname:
+            return f"{given} {surname}".strip()
+        # All other docs: fall through to generic aliases
+    for alias in _FIELD_ALIASES.get(canonical, []):
+        val = fields.get(alias)
+        if val and str(val).strip():
+            return str(val).strip()
+    return None
+
+
+def _normalize_date(raw: str | None) -> str | None:
+    """Parse common date formats into ISO YYYY-MM-DD string, or None if unparseable."""
+    if not raw:
+        return None
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(raw.strip(), fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None  # unrecognised format — treated as missing for comparison
+
+
+def _normalize_sex(raw: str | None) -> str | None:
+    """Normalise sex/gender field to M / F / OTHER, or None if missing."""
+    if not raw:
+        return None
+    val = raw.strip().upper()
+    if val in ("M", "MALE"):
+        return "M"
+    if val in ("F", "FEMALE"):
+        return "F"
+    return "OTHER"
+
+
+def _compare_fuzzy_field(
+    field_name: str,
+    values: dict,
+    threshold: int,
+    mismatches: list,
+    flags: list,
+    flag_code: str,
+) -> None:
+    """
+    Compare every (doc_a, doc_b) pair for a fuzzy-matched text field (name, address).
+    Appends a structured entry to mismatches and flag_code to flags on failure.
+    """
+    docs = list(values.keys())
+    flagged = False
+    for i in range(len(docs)):
+        for j in range(i + 1, len(docs)):
+            a_doc, b_doc = docs[i], docs[j]
+            a_val, b_val = values[a_doc], values[b_doc]
+            score = fuzz.token_sort_ratio(a_val.upper(), b_val.upper())
+            if score < threshold:
+                mismatches.append(
+                    f"{field_name}_mismatch: {a_doc}='{a_val}' vs {b_doc}='{b_val}' (similarity={score})"
+                )
+                flagged = True
+    if flagged and flag_code not in flags:
+        flags.append(flag_code)
+
+
+def _compare_exact_field(
+    field_name: str,
+    values: dict,
+    mismatches: list,
+    flags: list,
+    flag_code: str,
+) -> None:
+    """
+    Compare every (doc_a, doc_b) pair for an exact-match field (date_of_birth, sex).
+    Appends a structured entry to mismatches and flag_code to flags on failure.
+    """
+    docs = list(values.keys())
+    flagged = False
+    for i in range(len(docs)):
+        for j in range(i + 1, len(docs)):
+            a_doc, b_doc = docs[i], docs[j]
+            a_val, b_val = values[a_doc], values[b_doc]
+            if a_val != b_val:
+                mismatches.append(
+                    f"{field_name}_mismatch: {a_doc}='{a_val}' vs {b_doc}='{b_val}'"
+                )
+                flagged = True
+    if flagged and flag_code not in flags:
+        flags.append(flag_code)
+
+
 def check_liveness(frames: list) -> dict:
     """
     Blink detection via dlib EAR (Eye Aspect Ratio).
     Falls back to motion-variance when dlib is not installed.
-    Returns: {tool, status, blinks, method, risk}
+    Returns: {tool, status, blinks, method, risk, msg}
     """
+    if not frames or len(frames) < 2:
+        return {
+            "tool": "liveness",
+            "status": "fail",
+            "blinks": 0,
+            "method": "none",
+            "risk": "HIGH",
+            "msg": "Single frame or empty input provided. Blink/motion detection requires a video sequence."
+        }
+
     try:
         blinks, method = 0, "motion_variance"
         try:
@@ -169,7 +313,7 @@ def check_liveness(frames: list) -> dict:
                         below = 0
             method = "dlib_EAR"
 
-        except ImportError:
+        except (ImportError, FileNotFoundError) as e:
             # Motion variance fallback — a live face produces micro-movement; a photo does not.
             grays    = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(float) for f in frames]
             diffs    = [np.abs(grays[i+1] - grays[i]).mean() for i in range(len(grays)-1)]
@@ -203,6 +347,133 @@ def check_face_match(reference: np.ndarray, live: np.ndarray) -> dict:
     except Exception as exc:
         logger.error("check_face_match failed: %s", exc)
         return {"tool": "face_match", "status": "error", "msg": str(exc)}
+
+
+def check_document_photo_match(reference: np.ndarray) -> dict:
+    """
+    Cross-check the passport reference photo against the Aadhaar card photo on disk.
+
+    Uses the identical ArcFace/retinaface pipeline as check_face_match so both
+    biometric checks share the same accuracy characteristics and threshold.
+    The Aadhaar image is auto-discovered from the data directory (adhar.jpg/png).
+
+    Returns: {tool, status, distance, threshold, risk, [msg on error]}
+    """
+    doc_path = _find_doc_image("adhar")
+    if doc_path is None:
+        return {
+            "tool": "doc_photo_match",
+            "status": "error",
+            "msg": f"Aadhaar image not found in {DATA_DIR} — expected adhar.jpg/jpeg/png",
+            "risk": "HIGH",
+        }
+
+    doc_img = cv2.imread(doc_path)
+    if doc_img is None:
+        return {
+            "tool": "doc_photo_match",
+            "status": "error",
+            "msg": f"cv2 could not read image at {doc_path}",
+            "risk": "HIGH",
+        }
+
+    try:
+        result    = DeepFace.verify(
+            img1_path=reference,
+            img2_path=doc_img,
+            model_name="ArcFace",
+            detector_backend="retinaface",
+            enforce_detection=True,
+            distance_metric="cosine",
+        )
+        distance  = round(result["distance"],  4)
+        threshold = round(result["threshold"], 4)
+        passed    = result["verified"]
+        return {
+            "tool":      "doc_photo_match",
+            "status":    "pass" if passed else "fail",
+            "distance":  distance,
+            "threshold": threshold,
+            "risk":      "LOW" if passed else "HIGH",
+        }
+    except Exception as exc:
+        logger.error("check_document_photo_match failed error=%s", exc)
+        return {"tool": "doc_photo_match", "status": "error", "msg": str(exc), "risk": "HIGH"}
+
+
+def check_document_consistency(dolphin_output: list[dict]) -> dict:
+    """
+    Cross-validate name, date_of_birth, sex, and address across every document
+    returned by the Dolphin processing agent.
+
+    The Dolphin output is a JSON list where each element has:
+        document_type   : str   ("passport", "Aadhar", "drivers_license", …)
+        extracted_fields: dict  (heterogeneous key names per doc type)
+
+    Field names differ across document types (e.g. "Sex" on passport vs "Gender"
+    on Aadhaar). _FIELD_ALIASES and _extract_canonical_field normalise them into
+    four canonical fields before comparison, so the comparison logic stays clean.
+
+    Comparison rules:
+        name           — fuzzy (token_sort_ratio >= NAME_THRESHOLD=85); OCR and
+                          spelling variants are expected.
+        date_of_birth  — exact after ISO normalisation; format differences only.
+        sex            — exact after normalisation to M / F / OTHER.
+        address        — fuzzy (token_sort_ratio >= ADDRESS_MATCH_THRESHOLD=80);
+                          abbreviations and line-break differences are expected.
+
+    Returns:
+        {tool, status, fields_checked, documents_compared, mismatches, flags, risk}
+    """
+    mismatches: list[str] = []
+    flags:      list[str] = []
+
+    # Build a {doc_label: {canonical_field: normalised_value}} mapping.
+    # doc_label is "<document_type> (<file_name>)" so mismatches are readable.
+    canonical_docs: dict[str, dict[str, str]] = {}
+    for doc in dolphin_output:
+        doc_type  = doc.get("document_type", "unknown")
+        file_name = doc.get("file_name", "")
+        label     = f"{doc_type} ({file_name})"
+        fields    = doc.get("extracted_fields", {})
+
+        canonical_docs[label] = {
+            "name":          _extract_canonical_field(fields, "name"),
+            "date_of_birth": _normalize_date(_extract_canonical_field(fields, "date_of_birth")),
+            "sex":           _normalize_sex(_extract_canonical_field(fields, "sex")),
+            "address":       _extract_canonical_field(fields, "address"),
+        }
+
+    doc_labels = list(canonical_docs.keys())
+
+    # -- name (fuzzy) --
+    name_values = {lbl: d["name"] for lbl, d in canonical_docs.items() if d["name"]}
+    _compare_fuzzy_field("name", name_values, NAME_THRESHOLD, mismatches, flags, "NAME_MISMATCH")
+
+    # -- date_of_birth (exact after ISO normalisation) --
+    dob_values = {lbl: d["date_of_birth"] for lbl, d in canonical_docs.items() if d["date_of_birth"]}
+    _compare_exact_field("date_of_birth", dob_values, mismatches, flags, "DOB_MISMATCH")
+
+    # -- sex (exact after M/F/OTHER normalisation) --
+    sex_values = {lbl: d["sex"] for lbl, d in canonical_docs.items() if d["sex"]}
+    _compare_exact_field("sex", sex_values, mismatches, flags, "SEX_MISMATCH")
+
+    # -- address (fuzzy) --
+    addr_values = {lbl: d["address"] for lbl, d in canonical_docs.items() if d["address"]}
+    _compare_fuzzy_field(
+        "address", addr_values, ADDRESS_MATCH_THRESHOLD, mismatches, flags, "ADDRESS_MISMATCH"
+    )
+
+    is_flagged = bool(mismatches)
+    return {
+        "tool":               "document_consistency",
+        "status":             "flagged" if is_flagged else "clear",
+        "fields_checked":     ["name", "date_of_birth", "sex", "address"],
+        "documents_compared": doc_labels,
+        "mismatches":         mismatches,
+        "flags":              flags,
+        "risk":               "HIGH" if is_flagged else "LOW",
+    }
 
 
 def check_pep(name: str) -> dict:
@@ -291,28 +562,41 @@ def calculate_risk(results: dict) -> dict:
     """
     Deterministic risk scoring from check results. Source of truth — the LLM never alters this.
 
-    Scoring:  liveness fail +0.40 | face_match fail +0.40 | sanctions flagged +0.50
-              pep flagged +0.30   | ip blacklisted +0.20  | vpn +0.10 | mismatch +0.15
+    Scoring:  liveness fail +0.40       | face_match fail +0.40      | sanctions flagged +0.50
+              pep flagged +0.30         | ip blacklisted +0.20       | vpn +0.10
+              country_mismatch +0.15    | doc_photo_match fail +0.40 | doc_consistency flagged +0.35
     Thresholds: >= 0.60 → REJECT | >= 0.30 → HUMAN_REVIEW | < 0.30 → APPROVE
     """
-    lv  = results.get("liveness",   {})
-    fm  = results.get("face_match", {})
-    pep = results.get("pep",        {})
-    san = results.get("sanctions",  {})
-    ip  = results.get("ip",         {})
-    loc = results.get("location",   {})
+    lv  = results.get("liveness",             {})
+    fm  = results.get("face_match",           {})
+    pep = results.get("pep",                  {})
+    san = results.get("sanctions",            {})
+    ip  = results.get("ip",                   {})
+    loc = results.get("location",             {})
+    dpm = results.get("doc_photo_match",      {})   # passport ref vs Aadhaar card photo
+    dc  = results.get("document_consistency", {})   # Dolphin cross-document field check
 
     score = 0.0
-    if lv.get("status")  == "fail":    score += 0.40
-    if fm.get("status")  == "fail":    score += 0.40
-    if san.get("status") == "flagged": score += 0.50
-    if pep.get("status") == "flagged": score += 0.30
+    if lv.get("status")  == "fail":            score += 0.40
+    if fm.get("status")  == "fail":            score += 0.40
+    if san.get("status") == "flagged":         score += 0.50
+    if pep.get("status") == "flagged":         score += 0.30
     if "ON_BLACKLIST" in ip.get("flags", []): score += 0.20
-    if loc.get("vpn_detected"):        score += 0.10
-    if loc.get("country_mismatch"):    score += 0.15
+    if loc.get("vpn_detected"):                score += 0.10
+    if loc.get("country_mismatch"):            score += 0.15
+    if dpm.get("status") == "fail":            score += 0.40
+    if dc.get("status")  == "flagged":         score += 0.35
     score = min(round(score, 4), 1.0)
 
-    if lv.get("status") == "fail" or fm.get("status") == "fail" or san.get("status") == "flagged":
+    # Any hard biometric failure or document-field tampering indicator → FAIL
+    hard_fail = (
+        lv.get("status")  == "fail"
+        or fm.get("status")  == "fail"
+        or san.get("status") == "flagged"
+        or dpm.get("status") == "fail"
+        or dc.get("status")  == "flagged"
+    )
+    if hard_fail:
         overall = "FAIL"
     elif pep.get("status") == "flagged":
         overall = "ESCALATE"
@@ -354,14 +638,16 @@ def _llm_narrative(results: dict, risk: dict) -> dict:
         "recommended_action": risk["recommended_action"],
         "check_statuses":     {k: v.get("status") for k, v in results.items()},
         "flags": {
-            "vpn_detected":      results.get("location", {}).get("vpn_detected"),
-            "country_mismatch":  results.get("location", {}).get("country_mismatch"),
-            "ip_flags":          results.get("ip", {}).get("flags", []),
-            "pep_matches":       len(results.get("pep", {}).get("matches", [])),
-            "sanctions_matches": (
+            "vpn_detected":               results.get("location", {}).get("vpn_detected"),
+            "country_mismatch":           results.get("location", {}).get("country_mismatch"),
+            "ip_flags":                   results.get("ip", {}).get("flags", []),
+            "pep_matches":                len(results.get("pep", {}).get("matches", [])),
+            "sanctions_matches":          (
                 len(results.get("sanctions", {}).get("ofac_matches", []))
                 + len(results.get("sanctions", {}).get("un_matches", []))
             ),
+            "doc_photo_match_status":     results.get("doc_photo_match", {}).get("status"),
+            "doc_consistency_mismatches": results.get("document_consistency", {}).get("mismatches", []),
         },
     }
 
@@ -405,17 +691,23 @@ def run_kyc(
     clerk_output: dict,
     user_ip: str,
     session: KYCSession | None = None,
+    dolphin_output: list[dict] | None = None,
 ) -> dict:
     """
     Run the full KYC pipeline and return a complete compliance report.
 
     Parameters
     ----------
-    clerk_output : {"full_name": str, "nationality": str (ISO-3166 alpha-2)}
-    user_ip      : User's IP address string.
-    session      : Pre-captured KYCSession. If None, the webcam is opened here.
-                   Pass an explicit session when you want to reuse a single capture
-                   (e.g. testing or integration scenarios where the webcam opened earlier).
+    clerk_output   : {"full_name": str, "nationality": str (ISO-3166 alpha-2)}
+    user_ip        : User's IP address string.
+    session        : Pre-captured KYCSession. If None, the webcam is opened here.
+    dolphin_output : JSON list from the Dolphin processing agent — one dict per
+                     document, each with keys:
+                       file_name, document_type, extracted_fields, detected_faces, …
+                     When supplied, two additional checks are executed:
+                       doc_photo_match      — passport reference vs Aadhaar photo on disk
+                       document_consistency — cross-field validation (name, DOB, sex, address)
+                     Omit (or pass None) to skip both; existing callers are unaffected.
 
     Returns
     -------
@@ -426,7 +718,8 @@ def run_kyc(
         reason               : str  (LLM narrative)
         confidence           : high | medium | low  (LLM)
         executive_summary    : str  (LLM narrative)
-        tool_results         : dict  {liveness, face_match, pep, sanctions, ip, location}
+        tool_results         : dict  {liveness, face_match, pep, sanctions, ip, location,
+                                      doc_photo_match*, document_consistency*}  (* when enabled)
         customer, agent, timestamp : metadata
         _llm_tokens          : {input, output, total}
         _timings             : {llm_latency_sec}
@@ -437,9 +730,9 @@ def run_kyc(
     name    = clerk_output.get("full_name", "")
     country = clerk_output.get("nationality", "IN").upper()
 
-    logger.info("KYC run started — customer=%s", name)
+    logger.info("KYC run started customer=%s", name)
 
-    # All six checks run deterministically — LLM has no involvement here
+    # Core deterministic checks — LLM has no involvement here
     results = {
         "liveness":   check_liveness(session.frames),
         "face_match": check_face_match(session.reference_photo, session.live_frame),
@@ -449,10 +742,21 @@ def run_kyc(
         "location":   check_location(user_ip, country),
     }
 
+    # Document checks — only when the Dolphin agent's output is available
+    if dolphin_output is not None:
+        # Biometric anchor: compare passport photo against the Aadhaar card image on disk
+        results["doc_photo_match"] = check_document_photo_match(session.reference_photo)
+
+        # Field consistency: cross-validate name, DOB, sex, address across all documents
+        results["document_consistency"] = check_document_consistency(dolphin_output)
+
     risk      = calculate_risk(results)
     narrative = _llm_narrative(results, risk)
 
-    logger.info("KYC complete — risk=%.4f decision=%s", risk["risk_score"], risk["recommended_action"])
+    logger.info(
+        "KYC complete customer=%s score=%.4f decision=%s",
+        name, risk["risk_score"], risk["recommended_action"],
+    )
 
     return {
         **risk,
