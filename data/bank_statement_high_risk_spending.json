@@ -1,0 +1,423 @@
+{
+    "summary": {
+        "monthly_salary": 105165.51,
+        "monthly_emi": 35558.43,
+        "cash_deposits": []
+    },
+    "transactions": [
+        {
+            "date": "2023-01-01",
+            "amount": 35032.35,
+            "type": "credit",
+            "description": "Salary Credit",
+            "category": "Food",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-01-02",
+            "amount": 39034.52,
+            "type": "credit",
+            "description": "ATM Withdrawal",
+            "category": "Bills",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-01-04",
+            "amount": 21573.88,
+            "type": "debit",
+            "description": "Grocery",
+            "category": "Food",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-01-05",
+            "amount": 33415.73,
+            "type": "debit",
+            "description": "Utility Bill",
+            "category": "Shopping",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-01-08",
+            "amount": 16554.33,
+            "type": "credit",
+            "description": "Utility Bill",
+            "category": "Food",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-01-10",
+            "amount": 30266.26,
+            "type": "debit",
+            "description": "Loan EMI",
+            "category": "Income",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-01-13",
+            "amount": 24560.5,
+            "type": "debit",
+            "description": "Utility Bill",
+            "category": "Loan",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-01-16",
+            "amount": 19440.28,
+            "type": "debit",
+            "description": "Payment for CASINO",
+            "category": "CASINO",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-01-18",
+            "amount": 39437.18,
+            "type": "debit",
+            "description": "Online Shopping",
+            "category": "Food",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-01-21",
+            "amount": 2229.67,
+            "type": "credit",
+            "description": "Online Shopping",
+            "category": "Cash",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-01-24",
+            "amount": 24913.56,
+            "type": "debit",
+            "description": "Utility Bill",
+            "category": "Cash",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-01-27",
+            "amount": 24214.09,
+            "type": "credit",
+            "description": "Salary Credit",
+            "category": "Income",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-01-29",
+            "amount": 947.49,
+            "type": "credit",
+            "description": "Restaurant",
+            "category": "Shopping",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-02-01",
+            "amount": 34586.7,
+            "type": "debit",
+            "description": "Online Shopping",
+            "category": "Cash",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-02-04",
+            "amount": 26036.85,
+            "type": "debit",
+            "description": "Utility Bill",
+            "category": "Shopping",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-02-05",
+            "amount": 46160.41,
+            "type": "credit",
+            "description": "ATM Withdrawal",
+            "category": "Income",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-02-06",
+            "amount": 18338.2,
+            "type": "credit",
+            "description": "Restaurant",
+            "category": "Income",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-02-07",
+            "amount": 28690.63,
+            "type": "credit",
+            "description": "ATM Withdrawal",
+            "category": "Shopping",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-02-10",
+            "amount": 18271.97,
+            "type": "debit",
+            "description": "Payment for FOREX_TRADING",
+            "category": "FOREX_TRADING",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-02-13",
+            "amount": 24125.2,
+            "type": "debit",
+            "description": "Salary Credit",
+            "category": "Cash",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-02-15",
+            "amount": 34035.83,
+            "type": "debit",
+            "description": "Loan EMI",
+            "category": "Bills",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-02-17",
+            "amount": 28292.63,
+            "type": "debit",
+            "description": "Restaurant",
+            "category": "Shopping",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-02-20",
+            "amount": 11183.18,
+            "type": "debit",
+            "description": "Loan EMI",
+            "category": "Loan",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-02-22",
+            "amount": 11507.15,
+            "type": "debit",
+            "description": "Online Shopping",
+            "category": "Income",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-02-23",
+            "amount": 43011.63,
+            "type": "credit",
+            "description": "Restaurant",
+            "category": "Cash",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-02-24",
+            "amount": 44476.91,
+            "type": "credit",
+            "description": "Grocery",
+            "category": "Loan",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-02-25",
+            "amount": 47295.61,
+            "type": "debit",
+            "description": "Salary Credit",
+            "category": "Cash",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-02-26",
+            "amount": 4441.49,
+            "type": "debit",
+            "description": "Salary Credit",
+            "category": "Cash",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-02-27",
+            "amount": 5080.11,
+            "type": "credit",
+            "description": "Online Shopping",
+            "category": "Shopping",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-02-28",
+            "amount": 25620.23,
+            "type": "credit",
+            "description": "Loan EMI",
+            "category": "Shopping",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-03-02",
+            "amount": 33219.94,
+            "type": "credit",
+            "description": "Online Shopping",
+            "category": "Shopping",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-03-04",
+            "amount": 30814.0,
+            "type": "debit",
+            "description": "Loan EMI",
+            "category": "Shopping",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-03-05",
+            "amount": 48093.57,
+            "type": "credit",
+            "description": "Online Shopping",
+            "category": "Cash",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-03-08",
+            "amount": 5034.79,
+            "type": "debit",
+            "description": "Payment for CASINO",
+            "category": "CASINO",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-03-11",
+            "amount": 39223.07,
+            "type": "credit",
+            "description": "Restaurant",
+            "category": "Cash",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-03-13",
+            "amount": 47445.79,
+            "type": "debit",
+            "description": "Utility Bill",
+            "category": "Shopping",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-03-16",
+            "amount": 40924.38,
+            "type": "debit",
+            "description": "Loan EMI",
+            "category": "Loan",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-03-19",
+            "amount": 36454.49,
+            "type": "debit",
+            "description": "Loan EMI",
+            "category": "Shopping",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-03-20",
+            "amount": 10109.82,
+            "type": "credit",
+            "description": "Payment for CASINO",
+            "category": "CASINO",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-03-21",
+            "amount": 10537.24,
+            "type": "credit",
+            "description": "Restaurant",
+            "category": "Bills",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-03-24",
+            "amount": 40446.33,
+            "type": "credit",
+            "description": "ATM Withdrawal",
+            "category": "Loan",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-03-25",
+            "amount": 12532.54,
+            "type": "debit",
+            "description": "Online Shopping",
+            "category": "Shopping",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-03-26",
+            "amount": 41414.43,
+            "type": "debit",
+            "description": "Online Shopping",
+            "category": "Food",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-03-29",
+            "amount": 15543.72,
+            "type": "credit",
+            "description": "Online Shopping",
+            "category": "Shopping",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-03-31",
+            "amount": 25058.14,
+            "type": "credit",
+            "description": "ATM Withdrawal",
+            "category": "Bills",
+            "counterparty_country": "AE"
+        },
+        {
+            "date": "2023-04-02",
+            "amount": 20484.3,
+            "type": "debit",
+            "description": "ATM Withdrawal",
+            "category": "Cash",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-04-04",
+            "amount": 18008.53,
+            "type": "credit",
+            "description": "Payment for FOREX_TRADING",
+            "category": "FOREX_TRADING",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-04-05",
+            "amount": 46599.64,
+            "type": "debit",
+            "description": "ATM Withdrawal",
+            "category": "Food",
+            "counterparty_country": "IN"
+        },
+        {
+            "date": "2023-04-07",
+            "amount": 24153.38,
+            "type": "debit",
+            "description": "ATM Withdrawal",
+            "category": "Cash",
+            "counterparty_country": "GB"
+        },
+        {
+            "date": "2023-04-08",
+            "amount": 44357.59,
+            "type": "debit",
+            "description": "Grocery",
+            "category": "Cash",
+            "counterparty_country": "US"
+        },
+        {
+            "date": "2023-01-02",
+            "amount": 105165.51,
+            "type": "credit",
+            "description": "Salary Credit",
+            "category": "Income"
+        },
+        {
+            "date": "2023-01-06",
+            "amount": 35558.43,
+            "type": "debit",
+            "description": "Loan EMI",
+            "category": "Loan"
+        }
+    ]
+}
