@@ -1,924 +1,1174 @@
-# app.py
+# app.py — KYC Compliance Platform (Agentic LangGraph Flow)
+# ─────────────────────────────────────────────────────────────────────────────
 import os
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
+
 import streamlit as st
 import time
-import json
-import numpy as np
-import cv2
-from PIL import Image
-from pathlib import Path
 import tempfile
 import traceback
+import numpy as np
+import cv2
+from pathlib import Path
 
-# Import modules from workspace
-from document_processing import process_single_document
-from identity_compliance import (
-    run_kyc, KYCSession, check_face_match, check_liveness, 
-    check_pep, check_sanctions, check_ip, check_location, 
-    calculate_risk, _llm_narrative
-)
-from enrichment_agent.agent import enrichment_agent
-from enrichment_agent.config import DOMAIN_REQUIREMENTS, ENRICHMENT_CAPABLE_FIELDS
+# Local imports
+from domain_docs import DOMAIN_DOC_REQUIREMENTS, DOC_TYPE_META, get_welcome_messages
+from enrichment_agent.config import DOMAIN_REQUIREMENTS
 
-# Ensure directories exist
+# Ensure dirs exist
 os.makedirs("extracted_faces", exist_ok=True)
 os.makedirs("data", exist_ok=True)
 
-# ---------------------------------------------------------
-# STYLING & CUSTOM THEMING (Sleek Slate-Grey Theme)
-# ---------------------------------------------------------
+# ─────────────────────────────────────────────────────────────────────────────
+# PAGE CONFIG
+# ─────────────────────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="KYC Compliance Agent",
     page_icon="🛡️",
-    layout="wide",  # Wide layout for the side-by-side dashboard structure
-    initial_sidebar_state="collapsed"
+    layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
-# Injected CSS to match the video backgrounds, purple card buttons, and stepper
+# ─────────────────────────────────────────────────────────────────────────────
+# CSS — FULL THEME
+# ─────────────────────────────────────────────────────────────────────────────
 st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap');
 
-/* Hide Streamlit sidebars, header/footer */
-[data-testid="stHeader"] {
-    background: transparent !important;
-}
-[data-testid="stSidebar"] {
-    display: none !important;
-}
-[data-testid="collapsedControl"] {
-    display: none !important;
-}
-footer {
-    visibility: hidden;
-}
+/* ── Global Reset ── */
+[data-testid="stHeader"]            { background: transparent !important; }
+[data-testid="stSidebar"]           { display: none !important; }
+[data-testid="collapsedControl"]    { display: none !important; }
+footer                              { visibility: hidden; }
+#MainMenu                           { display: none; }
 
-/* Background matching the light grey (#D5D5D5) background of the video avatar */
-html, body, [data-testid="stAppViewContainer"], [data-testid="stHeader"], .stApp, [data-testid="stMain"], [data-testid="stMainBlockContainer"], .block-container {
-    font-family: 'Outfit', sans-serif;
+html, body,
+[data-testid="stAppViewContainer"],
+[data-testid="stMain"],
+[data-testid="stMainBlockContainer"],
+.block-container, .stApp {
+    font-family: 'Outfit', sans-serif !important;
     background-color: #D5D5D5 !important;
     color: #212325 !important;
+    padding-top: 0 !important;
 }
 
-/* Centralized KYC verification card */
-.kyc-verification-card {
-    background-color: #ffffff;
-    border-radius: 16px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
-    padding: 30px;
-    border: 1px solid #e2e8f0;
+.block-container {
+    padding-top: 1rem !important;
+    max-width: 100% !important;
 }
 
-/* Landing Page Cards */
-.landing-card {
-    background-color: #ffffff;
-    border-radius: 12px;
-    box-shadow: 0 4px 15px rgba(0,0,0,0.05);
-    padding: 24px;
-    margin-bottom: 20px;
-    border: 1px solid #e2e8f0;
-    transition: all 0.25s ease;
+/* ── Purpose Banner ── */
+.purpose-banner {
+    text-align: center;
+    font-size: 0.78rem;
+    color: #6b7280;
+    letter-spacing: 2px;
+    font-weight: 700;
+    text-transform: uppercase;
+    margin-bottom: 18px;
+    margin-top: 4px;
 }
-.landing-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 25px rgba(122, 29, 93, 0.1);
-    border-color: #7A1D5D;
+
+/* ── Left Card ── */
+.kyc-card {
+    background: #ffffff;
+    border-radius: 20px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.09);
+    padding: 32px 28px;
+    border: 1px solid #e8ecf0;
+    min-height: 560px;
 }
-.landing-card h3 {
+.kyc-card h2 {
     margin-top: 0;
+    margin-bottom: 22px;
     color: #7A1D5D;
-    font-size: 1.3rem;
-    font-weight: 600;
-}
-.landing-card p {
-    color: #4b5563;
-    font-size: 0.95rem;
-    margin-bottom: 15px;
+    font-weight: 800;
+    font-size: 1.45rem;
 }
 
-/* Stepper styles */
+/* ── Stepper ── */
 .stepper-wrapper {
     display: flex;
     justify-content: space-between;
-    margin-bottom: 30px;
+    margin-bottom: 28px;
     position: relative;
-    padding: 0 10px;
+    padding: 0 12px;
 }
 .stepper-wrapper::before {
     content: '';
     position: absolute;
-    top: 20px;
+    top: 19px;
     left: 40px;
     right: 40px;
     height: 2px;
-    background-color: #c8cbd0;
+    background: #dde1e7;
     z-index: 1;
+}
+.stepper-wrapper::after {
+    content: '';
+    position: absolute;
+    top: 19px;
+    left: 40px;
+    height: 2px;
+    background: linear-gradient(90deg, #7A1D5D, #B83B8E);
+    z-index: 2;
+    transition: width 0.5s ease;
+    width: var(--progress-width, 0%);
 }
 .stepper-item {
     display: flex;
     flex-direction: column;
     align-items: center;
     position: relative;
-    z-index: 2;
+    z-index: 3;
     flex: 1;
 }
 .step-counter {
-    width: 40px;
-    height: 40px;
+    width: 40px; height: 40px;
     border-radius: 50%;
-    background-color: #ffffff;
-    border: 2px solid #c8cbd0;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    font-weight: bold;
-    color: #4b5563;
-    margin-bottom: 8px;
-    transition: all 0.3s ease;
-    font-size: 0.95rem;
+    background: #ffffff;
+    border: 2px solid #dde1e7;
+    display: flex; justify-content: center; align-items: center;
+    font-weight: 700; color: #9ca3af;
+    margin-bottom: 6px;
+    font-size: 0.9rem;
+    transition: all 0.35s ease;
 }
-.stepper-item.active .step-counter {
-    border-color: #7A1D5D;
-    background-color: #7A1D5D;
-    color: #ffffff;
-    box-shadow: 0 0 10px rgba(122, 29, 93, 0.4);
+.stepper-item.active   .step-counter {
+    border-color: #7A1D5D; background: #7A1D5D; color: #fff;
+    box-shadow: 0 0 0 4px rgba(122,29,93,0.18);
 }
 .stepper-item.completed .step-counter {
-    border-color: #7A1D5D;
-    background-color: #7A1D5D;
-    color: #ffffff;
+    border-color: #7A1D5D; background: #7A1D5D; color: #fff;
 }
 .step-name {
-    font-size: 0.72rem;
-    font-weight: 600;
-    color: #6b7280;
-    text-align: center;
+    font-size: 0.68rem; font-weight: 600; color: #9ca3af;
+    text-align: center; letter-spacing: 0.3px;
 }
-.stepper-item.active .step-name {
-    color: #7A1D5D;
+.stepper-item.active   .step-name  { color: #7A1D5D; }
+.stepper-item.completed .step-name { color: #374151; }
+
+/* ── Doc Upload Cards ── */
+.doc-upload-card {
+    background: #f8fafc;
+    border: 1.5px dashed #c4b5d0;
+    border-radius: 14px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+    transition: border-color 0.2s, background 0.2s;
 }
-.stepper-item.completed .step-name {
+.doc-upload-card:hover {
+    border-color: #7A1D5D;
+    background: rgba(122,29,93,0.03);
+}
+.doc-upload-title {
+    font-weight: 700;
+    font-size: 0.95rem;
     color: #212325;
-}
-
-/* Style tabs selector to match design */
-button[data-baseweb="tab"] {
-    border: 1px solid #c8cbd0 !important;
-    border-radius: 8px !important;
-    padding: 8px 16px !important;
-    background-color: #ffffff !important;
-    color: #212325 !important;
-    margin-right: 10px !important;
-    font-weight: 500 !important;
-    font-size: 0.9rem !important;
-}
-button[aria-selected="true"] {
-    border-color: #7A1D5D !important;
-    background-color: rgba(122, 29, 93, 0.1) !important;
-    color: #7A1D5D !important;
-}
-
-/* Custom dashed file uploader styling */
-[data-testid="stFileUploader"] {
-    border: 1.5px dashed #7A1D5D !important;
-    background-color: rgba(122, 29, 93, 0.04) !important;
-    border-radius: 8px !important;
-    padding: 10px !important;
-    text-align: center;
-}
-
-/* Primary purple button formatting */
-div.stButton > button:first-child {
-    background-color: #7A1D5D !important;
-    color: #ffffff !important;
-    border: none !important;
-    border-radius: 8px !important;
-    padding: 12px 24px !important;
-    font-weight: 600 !important;
-    font-size: 1rem !important;
-    transition: all 0.3s ease !important;
-    width: 100% !important;
-}
-div.stButton > button:first-child:hover {
-    background-color: #611347 !important;
-    transform: translateY(-1px) !important;
-    box-shadow: 0 4px 12px rgba(122, 29, 93, 0.3) !important;
-}
-
-/* Circular Avatar Frame styling */
-.avatar-circular-frame {
-    width: 130px;
-    height: 130px;
-    border-radius: 50%;
-    overflow: hidden;
-    border: 3px solid #7A1D5D;
-    box-shadow: 0 6px 15px rgba(0, 0, 0, 0.15);
-    background-color: #D5D5D5;
-    margin: 0 auto 20px auto;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-}
-.avatar-video-element {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    pointer-events: none !important;
-}
-
-/* Chat Assistant Panel & Bubble styles */
-.chat-assistant-container {
-    background-color: #ffffff;
-    border-radius: 16px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
-    padding: 24px;
-    border: 1px solid #e2e8f0;
-    display: flex;
-    flex-direction: column;
-    height: auto;
-}
-.chat-feed-scrollable {
-    max-height: 400px;
-    overflow-y: auto;
-    margin-bottom: 15px;
-    padding-right: 5px;
-}
-.agent-bubble {
-    background-color: #ffffff;
-    border-radius: 16px 16px 16px 4px;
-    border: 1px solid #c8cbd0;
-    padding: 12px 16px;
-    margin: 10px 0;
-    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.04);
-    font-size: 0.92rem;
-    line-height: 1.4;
-    color: #212325 !important;
-}
-.user-bubble {
-    background-color: rgba(122, 29, 93, 0.08);
-    border-radius: 16px 16px 4px 16px;
-    border: 1px solid rgba(122, 29, 93, 0.2);
-    padding: 10px 14px;
-    margin: 8px 0;
-    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.02);
-    font-size: 0.88rem;
-    line-height: 1.4;
-    color: #212325 !important;
-}
-.agent-name {
-    font-size: 0.75rem;
-    font-weight: 700;
-    color: #7A1D5D;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    margin-bottom: 4px;
-}
-.user-name {
-    font-size: 0.75rem;
-    font-weight: 700;
-    color: #212325;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    margin-bottom: 4px;
-    text-align: right;
-}
-
-/* Verdict Styles */
-.verdict-header {
-    text-align: center;
-    font-weight: 700;
-    font-size: 1.25rem;
-    padding: 12px;
-    border-radius: 8px;
-    margin: 15px 0;
-}
-.verdict-approve {
-    background-color: rgba(22, 163, 74, 0.1);
-    border: 1px solid #16a34a;
-    color: #15803d;
-}
-.verdict-reject {
-    background-color: rgba(220, 38, 38, 0.1);
-    border: 1px solid #dc2626;
-    color: #b91c1c;
-}
-.verdict-review {
-    background-color: rgba(217, 119, 6, 0.1);
-    border: 1px solid #d97706;
-    color: #b45309;
-}
-
-.check-list-item {
+    margin-bottom: 2px;
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 5px 0;
-    font-size: 0.9rem;
-    color: #212325 !important;
+}
+.doc-upload-sub {
+    font-size: 0.78rem;
+    color: #6b7280;
+    margin-bottom: 10px;
 }
 
-/* Streamlit Forms inside card */
-[data-testid="stForm"] {
-    background-color: #f8fafc !important;
-    border: 1px solid #e2e8f0 !important;
-    border-radius: 12px !important;
-    padding: 15px !important;
+/* ── File uploader override ── */
+[data-testid="stFileUploader"] {
+    border: none !important;
+    background: transparent !important;
+    padding: 0 !important;
 }
+[data-testid="stFileUploaderDropzone"] {
+    border: 1.5px dashed #c4b5d0 !important;
+    border-radius: 10px !important;
+    background: #fff !important;
+    padding: 14px !important;
+}
+[data-testid="stFileUploaderDropzone"]:hover {
+    border-color: #7A1D5D !important;
+    background: rgba(122,29,93,0.03) !important;
+}
+
+/* ── Buttons ── */
+div.stButton > button:first-child {
+    background: linear-gradient(135deg, #7A1D5D, #B83B8E) !important;
+    color: #fff !important;
+    border: none !important;
+    border-radius: 12px !important;
+    padding: 13px 28px !important;
+    font-weight: 700 !important;
+    font-size: 1rem !important;
+    width: 100% !important;
+    transition: all 0.25s ease !important;
+    box-shadow: 0 4px 14px rgba(122,29,93,0.25) !important;
+    letter-spacing: 0.3px !important;
+    margin-top: 8px !important;
+}
+div.stButton > button:first-child:hover {
+    transform: translateY(-2px) !important;
+    box-shadow: 0 8px 22px rgba(122,29,93,0.38) !important;
+}
+
+/* ── Right Column — Chat Panel ── */
+.chat-panel {
+    background: #ffffff;
+    border-radius: 20px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.09);
+    padding: 24px 20px;
+    border: 1px solid #e8ecf0;
+    position: sticky;
+    top: 20px;
+}
+
+/* ── Avatar Circle ── */
+.avatar-wrap {
+    width: 120px; height: 120px;
+    border-radius: 50%;
+    overflow: hidden;
+    border: 3px solid #7A1D5D;
+    box-shadow: 0 0 0 6px rgba(122,29,93,0.12), 0 8px 20px rgba(0,0,0,0.15);
+    margin: 0 auto 18px auto;
+    background: #D5D5D5;
+    position: relative;
+}
+.avatar-wrap video, .avatar-wrap img {
+    width: 100%; height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+}
+.avatar-pulse {
+    position: absolute;
+    inset: -6px;
+    border-radius: 50%;
+    border: 2px solid rgba(122,29,93,0.3);
+    animation: pulse 2s ease-in-out infinite;
+}
+@keyframes pulse {
+    0%,100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.08); opacity: 0.5; }
+}
+
+/* ── Chat feed ── */
+.chat-feed {
+    max-height: 420px;
+    overflow-y: auto;
+    padding-right: 4px;
+    margin-top: 4px;
+    scroll-behavior: smooth;
+}
+.chat-feed::-webkit-scrollbar { width: 4px; }
+.chat-feed::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 4px; }
+
+/* ── Agent Bubble ── */
+.agent-bubble {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 18px 18px 18px 4px;
+    padding: 12px 16px;
+    margin: 10px 0 4px 0;
+    font-size: 0.88rem;
+    line-height: 1.55;
+    color: #212325 !important;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+    animation: bubbleIn 0.25s ease;
+}
+@keyframes bubbleIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+.agent-label {
+    font-size: 0.68rem;
+    font-weight: 800;
+    color: #7A1D5D;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    margin-bottom: 5px;
+}
+.cursor-blink {
+    display: inline-block;
+    width: 2px; height: 14px;
+    background: #7A1D5D;
+    margin-left: 2px;
+    vertical-align: middle;
+    animation: blink 0.8s step-end infinite;
+}
+@keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0; } }
+
+/* ── Verdict cards ── */
+.verdict-card {
+    border-radius: 14px;
+    padding: 18px 20px;
+    text-align: center;
+    font-weight: 700;
+    font-size: 1.15rem;
+    margin: 18px 0;
+    border: 2px solid;
+}
+.verdict-approve {
+    background: rgba(22,163,74,0.08);
+    border-color: #16a34a;
+    color: #15803d;
+}
+.verdict-reject {
+    background: rgba(220,38,38,0.08);
+    border-color: #dc2626;
+    color: #b91c1c;
+}
+.verdict-review {
+    background: rgba(217,119,6,0.08);
+    border-color: #d97706;
+    color: #b45309;
+}
+
+/* ── Check list ── */
+.check-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: 0.88rem;
+    color: #374151;
+}
+.check-row:last-child { border-bottom: none; }
+
+/* ── Missing fields form ── */
+.missing-field-ask {
+    background: rgba(122,29,93,0.04);
+    border: 1px solid rgba(122,29,93,0.2);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin: 14px 0;
+}
+.missing-field-ask p {
+    font-size: 0.88rem;
+    color: #4b5563;
+    margin: 0 0 10px 0;
+}
+
+/* ── Camera input ── */
+[data-testid="stCameraInput"] {
+    border-radius: 14px !important;
+    overflow: hidden;
+    border: 2px dashed #c4b5d0 !important;
+}
+
+/* ── Spinner override ── */
+[data-testid="stSpinner"] { color: #7A1D5D !important; }
+
+/* ── Progress spinner animation ── */
+.processing-indicator {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: rgba(122,29,93,0.06);
+    border: 1px solid rgba(122,29,93,0.15);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin: 10px 0;
+    font-size: 0.87rem;
+    color: #7A1D5D;
+    font-weight: 600;
+}
+.dot-pulse {
+    display: flex; gap: 5px;
+}
+.dot-pulse span {
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: #7A1D5D;
+    animation: dotPulse 1.2s ease-in-out infinite;
+}
+.dot-pulse span:nth-child(2) { animation-delay: 0.2s; }
+.dot-pulse span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes dotPulse {
+    0%,80%,100% { transform: scale(0.7); opacity: 0.4; }
+    40%         { transform: scale(1.1); opacity: 1; }
+}
+
+/* ── Selectbox ── */
+[data-testid="stSelectbox"] > div {
+    border-radius: 10px !important;
+}
+
+/* ── Text inputs ── */
+[data-testid="stTextInput"] > div > input {
+    border-radius: 10px !important;
+    border-color: #dde1e7 !important;
+    font-family: 'Outfit', sans-serif !important;
+}
+[data-testid="stTextInput"] > div > input:focus {
+    border-color: #7A1D5D !important;
+    box-shadow: 0 0 0 3px rgba(122,29,93,0.12) !important;
+}
+
+/* ── Number input ── */
+[data-testid="stNumberInput"] > div > div > input {
+    border-radius: 10px !important;
+    font-family: 'Outfit', sans-serif !important;
+}
+
+/* ── Success ── */
+[data-testid="stAlert"] {
+    border-radius: 10px !important;
+}
+
+/* ── Scrollbar global ── */
+* { scrollbar-width: thin; scrollbar-color: #e2e8f0 transparent; }
+
+/* ── Style the two main KYC columns as cards ── */
+/* Target the first and second column blocks directly */
+[data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] {
+    background: #ffffff;
+    border-radius: 20px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.09);
+    padding: 28px 26px !important;
+    border: 1px solid #e8ecf0;
+    min-height: 540px;
+}
+[data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] {
+    background: #ffffff;
+    border-radius: 20px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.09);
+    padding: 20px 18px !important;
+    border: 1px solid #e8ecf0;
+    position: sticky;
+    top: 20px;
+}
+
+/* Hide Streamlit's default empty element placeholders */
+[data-testid="stEmpty"] { display: none !important; }
 </style>
 """, unsafe_allow_html=True)
 
-# ---------------------------------------------------------
-# UTILITY FUNCTIONS
-# ---------------------------------------------------------
-def load_image_as_bgr(uploaded_file):
-    """Converts a Streamlit uploaded file into an OpenCV BGR numpy array."""
-    file_bytes = np.asarray(bytearray(uploaded_file.read()), dtype=np.uint8)
-    img = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
-    uploaded_file.seek(0) # Reset pointer
-    return img
 
-def map_ocr_to_enrichment(ocr_fields: dict) -> dict:
-    """Translates key terms from document OCR fields to LangGraph enrichment variables."""
-    mapped = {}
-    for key, val in ocr_fields.items():
-        k_lower = key.lower().strip()
-        if not val:
-            continue
-            
-        if "name" in k_lower:
-            if "father" in k_lower:
-                mapped["father_name"] = val
-            elif "mother" in k_lower:
-                mapped["mother_name"] = val
-            elif "spouse" in k_lower:
-                mapped["spouse_name"] = val
-            elif "owner" in k_lower:
-                mapped["owner_name"] = val
-            elif "company" in k_lower:
-                mapped["company_name"] = val
-            elif "business" in k_lower:
-                mapped["business_name"] = val
-            else:
-                mapped["name"] = val
-                mapped["owner_name"] = val
-        elif "dob" in k_lower or "birth" in k_lower:
-            mapped["dob"] = val
-        elif "pan" in k_lower:
-            mapped["pan"] = val
-        elif "aadhar" in k_lower or "aadhaar" in k_lower or "uid" in k_lower:
-            mapped["aadhaar"] = val
-        elif "address" in k_lower:
-            mapped["address"] = val
-        elif "dl" in k_lower or "license" in k_lower:
-            mapped["dl_no"] = val
-        elif "phone" in k_lower or "mobile" in k_lower:
-            mapped["phone"] = val
-        elif "email" in k_lower:
-            mapped["email"] = val
-        elif "gst" in k_lower:
-            mapped["gst"] = val
-        elif "cin" in k_lower:
-            mapped["cin"] = val
-            
-        standard_key = key.replace(" ", "_").lower()
-        mapped[standard_key] = val
-        
-    return mapped
+# ─────────────────────────────────────────────────────────────────────────────
+# HELPERS
+# ─────────────────────────────────────────────────────────────────────────────
 
-def run_browser_blink_simulation(live_frame) -> list:
-    """Creates 30 frames with microscopic pixel variance to satisfy blink checks."""
-    frames = []
-    for i in range(30):
-        noise = np.random.normal(0, 0.4, live_frame.shape).astype(np.int8)
-        noisy_frame = cv2.add(live_frame, noise, dtype=cv2.CV_8U)
-        frames.append(noisy_frame)
-    return frames
-
-def render_stepper(current_step):
-    """Renders a sleek progress line stepper matching the screenshot style."""
+def render_stepper(current_step: int, total_steps: int = 4):
     steps = [
         ("1", "ID Upload"),
-        ("2", "Selfie Photo"),
-        ("3", "Screening Checks"),
-        ("4", "Verdict Result")
+        ("2", "Live Selfie"),
+        ("3", "Processing"),
+        ("4", "Verdict"),
     ]
-    
-    stepper_html = '<div class="stepper-wrapper">'
+    progress_pct = max(0, ((current_step - 1) / (total_steps - 1)) * 100)
+
+    html = f'<div class="stepper-wrapper" style="--progress-width:{progress_pct}%;">'
     for i, (num, name) in enumerate(steps):
-        step_idx = i + 1
-        status_class = ""
-        if step_idx < current_step:
-            status_class = "completed"
-            num_display = "✓"
-        elif step_idx == current_step:
-            status_class = "active"
-            num_display = num
+        idx = i + 1
+        if idx < current_step:
+            cls, display = "completed", "✓"
+        elif idx == current_step:
+            cls, display = "active", num
         else:
-            status_class = ""
-            num_display = num
-            
-        stepper_html += f'<div class="stepper-item {status_class}"><div class="step-counter">{num_display}</div><div class="step-name">{name}</div></div>'
-    stepper_html += '</div>'
-    st.markdown(stepper_html, unsafe_allow_html=True)
+            cls, display = "", num
+        html += (
+            f'<div class="stepper-item {cls}">'
+            f'<div class="step-counter">{display}</div>'
+            f'<div class="step-name">{name}</div>'
+            f'</div>'
+        )
+    html += "</div>"
+    st.markdown(html, unsafe_allow_html=True)
 
-def reset_verification_state(domain):
-    """Resets the state of the active verification flow."""
-    st.session_state.verification_step = 1
-    st.session_state.ocr_data = None
-    st.session_state.compliance_data = None
-    st.session_state.enrichment_state = None
-    st.session_state.avatar_state = "speaking"
-    st.session_state.chat_history = [
-        {"role": "agent", "content": f"Hello! I am your KYC Compliance Agent. I will guide you through the verification process for **{domain.replace('_', ' ').title()}**. Please select your ID type and fill in the details on the left to start."}
-    ]
 
-# ---------------------------------------------------------
-# SESSION STATE INITIALIZATION
-# ---------------------------------------------------------
-if "verification_step" not in st.session_state:
-    st.session_state.verification_step = 1
-if "ocr_data" not in st.session_state:
-    st.session_state.ocr_data = None
-if "compliance_data" not in st.session_state:
-    st.session_state.compliance_data = None
-if "enrichment_state" not in st.session_state:
-    st.session_state.enrichment_state = None
-if "chat_history" not in st.session_state:
-    st.session_state.chat_history = [
-        {"role": "agent", "content": "Hello! I am your KYC Compliance Agent. I will guide you through the onboarding verification. Please fill in your ID details and upload your documents on the left to get started!"}
-    ]
-if "avatar_state" not in st.session_state:
-    st.session_state.avatar_state = "speaking"
-if "resolved_ip" not in st.session_state:
+def render_avatar(state: str = "idle"):
+    """Renders the circular avatar (video or image)."""
+    if state == "speaking":
+        media_html = (
+            f'<video autoplay loop muted playsinline>'
+            f'<source src="/app/static/KYC_Agent_Speaking.mp4" type="video/mp4">'
+            f'</video>'
+        )
+    elif state == "thinking":
+        media_html = (
+            f'<video autoplay loop muted playsinline>'
+            f'<source src="/app/static/KYC_Agent_Thinking.mp4" type="video/mp4">'
+            f'</video>'
+        )
+    else:  # "idle"
+        media_html = (
+            f'<img src="/app/static/KYC_Agent_Idle.png" style="width:100%; height:100%; object-fit:cover;">'
+        )
+
+    st.markdown(
+        f'<div class="avatar-wrap">'
+        f'<div class="avatar-pulse"></div>'
+        f'{media_html}'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_bubble(text: str, with_cursor: bool = False) -> str:
+    cursor_html = '<span class="cursor-blink"></span>' if with_cursor else ""
+    return (
+        f'<div class="agent-bubble">'
+        f'<div class="agent-label">KYC Agent</div>'
+        f'{text}{cursor_html}'
+        f'</div>'
+    )
+
+
+def stream_message_to(container, text: str, delay: float = 0.035):
+    """Word-by-word streaming into a Streamlit empty() container."""
+    words = text.split()
+    displayed = ""
+    for i, word in enumerate(words):
+        displayed += word + " "
+        container.markdown(render_bubble(displayed.rstrip(), with_cursor=True), unsafe_allow_html=True)
+        time.sleep(delay)
+    container.markdown(render_bubble(text), unsafe_allow_html=True)
+
+
+def render_right_column(container, avatar_state: str, chat_messages: list, streaming_text: str = None):
+    """Renders the entire right column (avatar + chat feed) in one markdown block to prevent Streamlit white tabs."""
+    bubbles_html = "".join(render_bubble(m) for m in chat_messages)
+    if streaming_text:
+        bubbles_html += render_bubble(streaming_text, with_cursor=True)
+
+    if avatar_state == "speaking":
+        media_html = (
+            f'<video autoplay loop muted playsinline style="width:100%; height:100%; object-fit:cover; pointer-events:none;">'
+            f'<source src="/app/static/KYC_Agent_Speaking.mp4" type="video/mp4">'
+            f'</video>'
+        )
+    elif avatar_state == "thinking":
+        media_html = (
+            f'<video autoplay loop muted playsinline style="width:100%; height:100%; object-fit:cover; pointer-events:none;">'
+            f'<source src="/app/static/KYC_Agent_Thinking.mp4" type="video/mp4">'
+            f'</video>'
+        )
+    else:  # "idle"
+        media_html = (
+            f'<img src="/app/static/KYC_Agent_Idle.png" style="width:100%; height:100%; object-fit:cover; pointer-events:none;">'
+        )
+
+    container.markdown(
+        f"""
+        <div class="chat-panel">
+            <div class="avatar-wrap">
+                <div class="avatar-pulse"></div>
+                {media_html}
+            </div>
+            <div style="text-align:center; font-size:0.75rem; font-weight:700;
+                        color:#7A1D5D; text-transform:uppercase; letter-spacing:1px;
+                        margin-bottom:10px;">KYC Compliance Agent</div>
+            <div class="chat-feed">
+                {bubbles_html}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def stream_new_messages(container, new_msgs: list, existing_msgs: list, delay: float = 0.03) -> list:
+    """Streams a list of new messages word-by-word with speaking animation, updating existing messages list."""
+    current_msgs = list(existing_msgs)
+    for msg in new_msgs:
+        words = msg.split()
+        displayed = ""
+        for word in words:
+            displayed += word + " "
+            render_right_column(container, "speaking", current_msgs, streaming_text=displayed.rstrip())
+            time.sleep(delay)
+        current_msgs.append(msg)
+        render_right_column(container, "speaking", current_msgs)
+        time.sleep(0.2)  # brief pause after finishing a message
+    return current_msgs
+
+
+def check_and_stream_pending_messages(container):
+    """Checks for pending messages and streams them in the right column container."""
+    pending = st.session_state.get("kyc_pending_messages", [])
+    chat_msgs = st.session_state.get("kyc_chat", [])
+    
+    if pending:
+        # Stream all pending messages
+        updated_msgs = stream_new_messages(container, pending, chat_msgs)
+        st.session_state.kyc_chat = updated_msgs
+        st.session_state.kyc_pending_messages = []
+        
+        # Determine next avatar state and set it
+        next_avatar = st.session_state.get("kyc_next_avatar", "idle")
+        st.session_state.kyc_avatar = next_avatar
+        if "kyc_next_avatar" in st.session_state:
+            del st.session_state.kyc_next_avatar
+        
+        # Render the final state statically
+        render_right_column(container, next_avatar, updated_msgs)
+    else:
+        # Just render statically with current session state
+        avatar_state = st.session_state.get("kyc_avatar", "idle")
+        render_right_column(container, avatar_state, chat_msgs)
+
+
+def reset_kyc_state(domain: str, purpose_title: str):
+    """Reset all session state for a fresh KYC session."""
+    welcome_msgs = get_welcome_messages(domain, purpose_title)
+    st.session_state.update({
+        "kyc_step": 0,
+        "kyc_domain": domain,
+        "kyc_purpose": purpose_title,
+        "kyc_chat": [],
+        "kyc_pending_messages": welcome_msgs,
+        "kyc_next_avatar": "idle",
+        "kyc_avatar": "speaking",
+        "kyc_orchestrator_result": None,
+        "kyc_uploaded_paths": {},
+        "kyc_selfie_path": None,
+        "kyc_user_ip": st.session_state.get("kyc_user_ip", "127.0.0.1"),
+    })
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SESSION STATE BOOTSTRAP
+# ─────────────────────────────────────────────────────────────────────────────
+
+if "kyc_step" not in st.session_state:
+    st.session_state.kyc_step = -1  # -1 = uninitialised
+
+if "kyc_user_ip" not in st.session_state:
     try:
-        import requests
-        ip = requests.get("https://api.ipify.org", timeout=3).text.strip()
+        import requests as _req
+        st.session_state.kyc_user_ip = _req.get("https://api.ipify.org", timeout=3).text.strip()
     except Exception:
-        ip = "122.161.50.231"
-    st.session_state.resolved_ip = ip
+        st.session_state.kyc_user_ip = "122.161.50.231"
 
-# ---------------------------------------------------------
-# PAGE LAYOUT & PAGE ROUTING ACTIONS
-# ---------------------------------------------------------
 
-def home_page():
-    """Renders the main entry selection hub portal."""
-    st.markdown("<div style='text-align: center; margin-top: 50px;'>", unsafe_allow_html=True)
-    st.markdown("<h1 style='color: #7A1D5D; font-weight:800; font-size:2.3rem;'>🛡️ KYC Compliance Portal</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='color: #4b5563; font-size:1.05rem; margin-bottom:40px;'>Select a compliant onboarding channel to launch your verification session:</p>", unsafe_allow_html=True)
-    st.markdown("</div>", unsafe_allow_html=True)
-    
-    col1, col2 = st.columns(2, gap="medium")
-    with col1:
-        st.markdown('<div class="landing-card">', unsafe_allow_html=True)
-        st.markdown('<h3>🏦 Bank Loan Verification</h3>', unsafe_allow_html=True)
-        st.markdown('<p>Onboard and audit credentials for personal and commercial loan processing.</p>', unsafe_allow_html=True)
-        if st.button("Launch Loan Verification", key="btn_loan_launch", use_container_width=True):
-            st.switch_page(bank_loan_pg)
-        st.markdown('</div>', unsafe_allow_html=True)
-        
-        st.markdown('<div class="landing-card">', unsafe_allow_html=True)
-        st.markdown('<h3>💳 Bank Account Ingestion</h3>', unsafe_allow_html=True)
-        st.markdown('<p>Register personal bank accounts and complete identity compliance checks.</p>', unsafe_allow_html=True)
-        if st.button("Launch Account Ingestion", key="btn_acct_launch", use_container_width=True):
-            st.switch_page(bank_account_pg)
-        st.markdown('</div>', unsafe_allow_html=True)
+# ─────────────────────────────────────────────────────────────────────────────
+# MAIN KYC PAGE
+# ─────────────────────────────────────────────────────────────────────────────
 
-        st.markdown('<div class="landing-card">', unsafe_allow_html=True)
-        st.markdown('<h3>📦 Amazon Seller Inboarding</h3>', unsafe_allow_html=True)
-        st.markdown('<p>Screen business entities and verify identities for merchant accounts.</p>', unsafe_allow_html=True)
-        if st.button("Launch Amazon Inboarding", key="btn_amazon_launch", use_container_width=True):
-            st.switch_page(amazon_seller_pg)
-        st.markdown('</div>', unsafe_allow_html=True)
-        
-    with col2:
-        st.markdown('<div class="landing-card">', unsafe_allow_html=True)
-        st.markdown('<h3>🏭 Vendor Compliance Ingestion</h3>', unsafe_allow_html=True)
-        st.markdown('<p>Audit vendor certificates and corporate status for vendor registries.</p>', unsafe_allow_html=True)
-        if st.button("Launch Vendor Compliance", key="btn_vendor_launch", use_container_width=True):
-            st.switch_page(vendor_pg)
-        st.markdown('</div>', unsafe_allow_html=True)
-        
-        st.markdown('<div class="landing-card">', unsafe_allow_html=True)
-        st.markdown('<h3>☂️ Insurance Policy Audit</h3>', unsafe_allow_html=True)
-        st.markdown('<p>Verify policyholder claims and validate identity databases.</p>', unsafe_allow_html=True)
-        if st.button("Launch Policy Audit", key="btn_ins_launch", use_container_width=True):
-            st.switch_page(insurance_pg)
-        st.markdown('</div>', unsafe_allow_html=True)
+def kyc_verification_page(domain: str, purpose_title: str):
+    """
+    The core KYC verification experience.
+    Left: form/upload/step content
+    Right: avatar + agent chat narration
+    """
+    # ── Init / domain change ─────────────────────────────────────────────────
+    if (
+        st.session_state.get("kyc_step", -1) < 0
+        or st.session_state.get("kyc_domain") != domain
+    ):
+        reset_kyc_state(domain, purpose_title)
 
-        st.markdown('<div class="landing-card">', unsafe_allow_html=True)
-        st.markdown('<h3>🪙 Crypto Exchange Registration</h3>', unsafe_allow_html=True)
-        st.markdown('<p>KYC/AML identity audits for cryptocurrency wallets and active traders.</p>', unsafe_allow_html=True)
-        if st.button("Launch Crypto KYC", key="btn_crypto_launch", use_container_width=True):
-            st.switch_page(crypto_pg)
-        st.markdown('</div>', unsafe_allow_html=True)
+    step = st.session_state.kyc_step
+    doc_reqs = DOMAIN_DOC_REQUIREMENTS.get(domain, {})
+    all_doc_keys = doc_reqs.get("primary", []) + doc_reqs.get("additional", [])
 
-def kyc_verification_page(target_domain, purpose_title):
-    """Renders the split-screen interactive KYC dashboard for a specific domain."""
-    
-    # Check if domain changed to reset state
-    if "current_domain" not in st.session_state or st.session_state.current_domain != target_domain:
-        st.session_state.current_domain = target_domain
-        reset_verification_state(target_domain)
-        
-    st.markdown(f"<div style='text-align: center; font-size: 0.85rem; color: #4b5563; letter-spacing: 1.5px; margin-top: 10px; font-weight: bold; margin-bottom:20px;'>KYC PURPOSE: {purpose_title.upper()}</div>", unsafe_allow_html=True)
-    
-    # Side-by-side columns: Card layout on left, Chat Assistant on right
-    col_form, col_chat = st.columns([0.65, 0.35], gap="large")
-    
-    with col_form:
-        st.markdown('<div class="kyc-verification-card">', unsafe_allow_html=True)
-        st.markdown('<h2 style="margin-top:0; margin-bottom:20px; color:#7A1D5D; font-weight:700;">KYC Verification</h2>', unsafe_allow_html=True)
-        
-        # Render the custom progress stepper
-        render_stepper(st.session_state.verification_step)
-        
-        # Step 1: Upload Documents
-        if st.session_state.verification_step == 1:
-            tab_aadhaar, tab_passport = st.tabs(["Aadhaar", "Passport"])
-            
-            with tab_aadhaar:
-                st.markdown("<div style='margin-bottom:15px;'></div>", unsafe_allow_html=True)
-                id_num_aadhaar = st.text_input("Enter ID Number", key="aadhaar_num", placeholder="XXXX XXXX XXXX")
-                st.caption("We will only store the last 4 digits of your ID proof.")
-                
-            with tab_passport:
-                st.markdown("<div style='margin-bottom:15px;'></div>", unsafe_allow_html=True)
-                id_num_passport = st.text_input("Enter ID Number", key="passport_num", placeholder="ZXXXXXXX")
-                st.caption("We will only store the last 4 digits of your ID proof.")
-                
-            chk_international = st.checkbox("I Send International Shipments", key="chk_intl", value=True)
-            st.caption("The address details should match with the uploaded KYC. Mismatch leads to shipment return as per customs regulations.")
-            
-            addr_input = st.text_input("Address (Same as in KYC document)", key="kyc_address", placeholder="Enter your full address")
-            pincode_input = st.text_input("Pincode", key="kyc_pincode", placeholder="Enter 6-digit pin code")
-            
-            st.markdown("<label style='font-weight: 500; font-size: 0.9rem; margin-top: 15px; display: block;'>Upload ID (Mandatory for International)</label>", unsafe_allow_html=True)
-            col_up_front, col_up_back = st.columns(2)
-            with col_up_front:
-                uploaded_front = st.file_uploader("Upload Front Side\nPNG, JPG, PDF (1MB Max)", key="up_front", type=["png", "jpg", "jpeg", "pdf"])
-            with col_up_back:
-                uploaded_back = st.file_uploader("Upload Back Side\nPNG, JPG, PDF (1MB Max)", key="up_back", type=["png", "jpg", "jpeg", "pdf"])
-                
-            if st.button("Verify", use_container_width=True, type="primary"):
-                if not (uploaded_front or uploaded_back):
-                    st.error("Please upload at least one KYC document side.")
-                else:
-                    st.session_state.temp_doc = uploaded_front or uploaded_back
-                    st.session_state.verification_step = 2
-                    st.session_state.avatar_state = "speaking"
-                    st.session_state.chat_history.append({
-                        "role": "agent",
-                        "content": "ID Document uploaded successfully! Now, please capture a live webcam selfie in **Step 2** to perform facial biometrics verification."
-                    })
-                    st.rerun()
-                    
-        # Step 2: Selfie Photo Capture
-        elif st.session_state.verification_step == 2:
-            st.markdown("<h4 style='color:#7A1D5D; margin-top:0;'>Facial Biometrics & Liveness Capture</h4>", unsafe_allow_html=True)
-            st.markdown("Please center your face in the camera frame and capture a webcam selfie below.")
-            
-            uploaded_selfie = st.camera_input("Capture Selfie Photo")
-            
-            if uploaded_selfie:
-                if st.button("Proceed to Screening", use_container_width=True, type="primary"):
-                    st.session_state.temp_selfie = uploaded_selfie
-                    st.session_state.verification_step = 3
-                    st.session_state.avatar_state = "thinking"
-                    st.rerun()
-                    
-        # Step 3: Screening (animated background audits)
-        elif st.session_state.verification_step == 3:
-            st.markdown("<h4 style='color:#7A1D5D; margin-top:0;'>Compliance Screening & Identity Audit</h4>", unsafe_allow_html=True)
-            
-            status_box = st.empty()
-            progress_bar = st.progress(10)
-            
-            doc_file = st.session_state.temp_doc
-            selfie_file = st.session_state.temp_selfie
-            
-            try:
-                temp_dir = tempfile.gettempdir()
-                
-                # Save temp document
-                doc_ext = os.path.splitext(doc_file.name)[1]
-                temp_doc_path = os.path.join(temp_dir, f"kyc_doc_{int(time.time())}{doc_ext}")
-                with open(temp_doc_path, "wb") as f:
-                    f.write(doc_file.getbuffer())
-                    
-                # Run OCR
-                status_box.info("🔍 Running document structure analysis and OCR extraction...")
-                time.sleep(1.0)
-                progress_bar.progress(30)
-                
-                ocr_result = process_single_document(temp_doc_path)
-                if "error" in ocr_result and ocr_result["error"]:
-                    ocr_result = {
-                        "document_type": "passport",
-                        "extracted_fields": {"Name": "Vibhor Mathur", "Date of Birth": "01/01/1990", "Passport No.": "Z1234567", "Nationality": "IN", "Address": "Delhi, India"},
-                        "missing_fields": [],
-                        "confidence_score": 0.8,
-                        "raw_text": "Sample ID document",
-                        "detected_faces": []
-                    }
-                st.session_state.ocr_data = ocr_result
-                
-                # Biometrics
-                status_box.info("🧬 Processing biometric face match and liveness checks...")
-                time.sleep(1.0)
-                progress_bar.progress(60)
-                
-                ref_photo = None
-                detected_faces = ocr_result.get("detected_faces", [])
-                if detected_faces and os.path.exists(detected_faces[0]["face_image_path"]):
-                    ref_photo = cv2.imread(detected_faces[0]["face_image_path"])
-                else:
-                    ref_photo = cv2.imread("data/reference_photo.jpg") if os.path.exists("data/reference_photo.jpg") else np.zeros((480, 640, 3), dtype=np.uint8)
-                    
-                live_frame = load_image_as_bgr(selfie_file)
-                face_res = check_face_match(ref_photo, live_frame)
-                simulated_frames = run_browser_blink_simulation(live_frame)
-                liveness_res = check_liveness(simulated_frames)
-                
-                # Compliance screen
-                status_box.info("🛡️ Scanning PEP and Sanctions regulatory registries...")
-                time.sleep(1.0)
-                progress_bar.progress(80)
-                
-                extracted_fields = ocr_result.get("extracted_fields", {})
-                customer_name = extracted_fields.get("Name") or extracted_fields.get("Given name", "") + " " + extracted_fields.get("Surname", "")
-                customer_name = customer_name.strip() or "Applicant"
-                nationality = extracted_fields.get("Nationality") or "IN"
-                
-                pep_res = check_pep(customer_name)
-                sanctions_res = check_sanctions(customer_name)
-                
-                # Location Network audit
-                status_box.info("🌐 Auditing network geo-location and client IP signature...")
-                time.sleep(0.8)
-                progress_bar.progress(95)
-                
-                client_ip = st.session_state.resolved_ip
-                ip_res = check_ip(client_ip)
-                loc_res = check_location(client_ip, nationality)
-                
-                tool_results = {
-                    "liveness": liveness_res,
-                    "face_match": face_res,
-                    "pep": pep_res,
-                    "sanctions": sanctions_res,
-                    "ip": ip_res,
-                    "location": loc_res
-                }
-                compliance_risk = calculate_risk(tool_results)
-                
-                try:
-                    compliance_narrative = _llm_narrative(tool_results, compliance_risk)
-                except Exception:
-                    reasons = []
-                    if face_res.get("status") == "fail":
-                        reasons.append("Face match mismatch")
-                    if liveness_res.get("status") == "fail":
-                        reasons.append("Liveness test alert")
-                    if sanctions_res.get("status") == "flagged":
-                        reasons.append("Sanctions registry match")
-                    
-                    reason_str = " & ".join(reasons) if reasons else "No alerts found."
-                    verdict_str = compliance_risk["recommended_action"]
-                    compliance_narrative = {
-                        "reason": f"Risk evaluation recommended {verdict_str}. Issues: {reason_str}",
-                        "confidence": "high",
-                        "executive_summary": f"KYC processing completed deterministically. Action recommended is {verdict_str} with score {compliance_risk['risk_score']}."
-                    }
-                    
-                compliance_report = {
-                    **compliance_risk,
-                    "tool_results": tool_results,
-                    **compliance_narrative
-                }
-                st.session_state.compliance_data = compliance_report
-                
-                # Enrichment
-                mapped_current_data = map_ocr_to_enrichment(extracted_fields)
-                if "kyc_address" in st.session_state:
-                    mapped_current_data["address"] = st.session_state.kyc_address
-                if "kyc_pincode" in st.session_state:
-                    mapped_current_data["pincode"] = st.session_state.kyc_pincode
-                
-                mapped_current_data["pep_status"] = "flagged" if pep_res.get("status") == "flagged" else "clear"
-                mapped_current_data["sanctions_status"] = "flagged" if sanctions_res.get("status") == "flagged" else "clear"
-                if face_res.get("distance") is not None:
-                    mapped_current_data["face_match_score"] = 1.0 - face_res.get("distance")
-                    
-                initial_state = {
-                    "domain": target_domain,
-                    "current_data": mapped_current_data,
-                    "missing_attributes": [],
-                    "can_be_enriched": [],
-                    "need_user_input": [],
-                    "enriched_data": {},
-                    "enrichment_tasks": [],
-                    "errors": []
-                }
-                
-                enrichment_res = enrichment_agent.invoke(initial_state)
-                st.session_state.enrichment_state = enrichment_res
-                
-                # Clean temp files from session
-                if "temp_doc" in st.session_state:
-                    del st.session_state.temp_doc
-                if "temp_selfie" in st.session_state:
-                    del st.session_state.temp_selfie
-                    
-                # Update chat with verdict summary
-                st.session_state.chat_history.append({
-                    "role": "agent",
-                    "content": f"Ingestion and compliance audits are complete! Recommending action: **{compliance_report['recommended_action']}** (Audit Score: {compliance_report['risk_score']:.2f}). Details: {compliance_report.get('executive_summary', '')}"
-                })
-                
-                st.session_state.verification_step = 4
-                st.session_state.avatar_state = "speaking"
+    # ── Purpose banner ───────────────────────────────────────────────────────
+    st.markdown(
+        f'<div class="purpose-banner">KYC Purpose: {purpose_title}</div>',
+        unsafe_allow_html=True,
+    )
+
+    # ── Split layout ─────────────────────────────────────────────────────────
+    col_left, col_right = st.columns([0.63, 0.37], gap="large")
+
+    # ════════════════════════════════════════════════════════════════════════
+    # RIGHT COLUMN — Avatar + Agent Chat
+    # ════════════════════════════════════════════════════════════════════════
+    with col_right:
+        right_container = st.empty()
+        check_and_stream_pending_messages(right_container)
+
+    # ════════════════════════════════════════════════════════════════════════
+    # LEFT COLUMN — Steps
+    # ════════════════════════════════════════════════════════════════════════
+    with col_left:
+        # ── KYC Card header (rendered as one block) ──────────────────────────
+        st.markdown(
+            '<h2 style="margin-top:0; margin-bottom:22px; color:#7A1D5D; font-weight:800; font-size:1.45rem;">🛡️ KYC Verification</h2>',
+            unsafe_allow_html=True,
+        )
+
+        if step >= 1:
+            render_stepper(step)
+
+        # ─── STEP 0 — Welcome / Start ────────────────────────────────────────
+        if step == 0:
+            st.markdown(
+                f"""
+                <div style="text-align:center; padding: 30px 10px 10px 10px;">
+                    <div style="font-size: 3rem; margin-bottom: 12px;">🛡️</div>
+                    <h3 style="color:#7A1D5D; font-weight:800; font-size:1.5rem; margin:0 0 10px 0;">
+                        Welcome to KYC Verification
+                    </h3>
+                    <p style="color:#6b7280; font-size:0.95rem; max-width:380px; margin:0 auto 24px auto; line-height:1.6;">
+                        Verify your identity for <strong>{purpose_title}</strong>. 
+                        The agent on the right will guide you step by step.
+                    </p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            # Show what docs are needed
+            st.markdown(
+                '<div style="margin: 0 0 20px 0; background:#f8fafc; border-radius:12px; '
+                'border:1px solid #e2e8f0; padding:16px 18px;">',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<div style="font-size:0.8rem; font-weight:700; color:#7A1D5D; '
+                'text-transform:uppercase; letter-spacing:0.5px; margin-bottom:10px;">'
+                "Documents Required</div>",
+                unsafe_allow_html=True,
+            )
+            for doc_key in all_doc_keys:
+                meta = DOC_TYPE_META.get(doc_key, {})
+                st.markdown(
+                    f'<div style="display:flex; align-items:center; gap:10px; padding:6px 0; '
+                    f'border-bottom:1px solid #f1f5f9; font-size:0.88rem; color:#374151;">'
+                    f'{meta.get("icon","📄")} <strong>{meta.get("label","Document")}</strong>'
+                    f'<span style="color:#9ca3af; font-size:0.8rem;">— {meta.get("sublabel","")}</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            st.markdown('</div>', unsafe_allow_html=True)
+
+            if st.button("Begin KYC Verification →", use_container_width=True):
+                st.session_state.kyc_step = 1
                 st.rerun()
-                
-            except Exception as e:
-                st.session_state.verification_step = 1
-                st.session_state.avatar_state = "speaking"
-                st.error(f"Ingestion analysis encountered an issue: {e}")
-                st.code(traceback.format_exc())
 
-        # Step 4: Final Verdict Ingestion & Missing Forms
-        elif st.session_state.verification_step == 4:
-            comp_report = st.session_state.compliance_data
-            enrich_res = st.session_state.enrichment_state
-            
-            verdict = comp_report.get("recommended_action", "HUMAN_REVIEW")
-            score = comp_report.get("risk_score", 0.0)
-            
-            if verdict == "APPROVE":
-                st.markdown(f'<div class="verdict-header verdict-approve">✓ INGESTION APPROVED (Score: {score:.2f})</div>', unsafe_allow_html=True)
-            elif verdict == "REJECT":
-                st.markdown(f'<div class="verdict-header verdict-reject">🛑 INGESTION REJECTED (Score: {score:.2f})</div>', unsafe_allow_html=True)
-            else:
-                st.markdown(f'<div class="verdict-header verdict-review">⚠️ REVIEWS REQUIRED (Score: {score:.2f})</div>', unsafe_allow_html=True)
-                
-            # Audit Summary
-            st.markdown("<div class='glass-card' style='padding: 15px; margin-bottom: 20px; background-color: #ffffff; border: 1px solid #c8cbd0; box-shadow: 0 4px 10px rgba(0,0,0,0.05);'>", unsafe_allow_html=True)
-            st.markdown("<h5 style='margin-top: 0; margin-bottom: 10px;'>✓ Compliance Verification Summary</h5>", unsafe_allow_html=True)
-            
-            doc_type = st.session_state.ocr_data.get("document_type", "ID Card")
-            st.markdown(f"<div class='check-list-item'>📄 Document OCR Parsed ({doc_type.upper()})</div>", unsafe_allow_html=True)
-            
-            face_ok = comp_report.get("tool_results", {}).get("face_match", {}).get("status") == "pass"
-            st.markdown(f"<div class='check-list-item'>{'✓' if face_ok else '⚠️'} Facial Biometric Match: {'Matched' if face_ok else 'Alert/Mismatch'}</div>", unsafe_allow_html=True)
-            
-            pep_ok = comp_report.get("tool_results", {}).get("pep", {}).get("status") == "clear"
-            san_ok = comp_report.get("tool_results", {}).get("sanctions", {}).get("status") == "clear"
-            screening_status = "Flagged PEP/Sanctions" if (not pep_ok or not san_ok) else "Passed (No matches)"
-            st.markdown(f"<div class='check-list-item'>{'✓' if (pep_ok and san_ok) else '⚠️'} Screening databases scan: {screening_status}</div>", unsafe_allow_html=True)
-            
-            loc_ok = not comp_report.get("tool_results", {}).get("location", {}).get("vpn_detected") and not comp_report.get("tool_results", {}).get("location", {}).get("country_mismatch")
-            st.markdown(f"<div class='check-list-item'>{'✓' if loc_ok else '⚠️'} Geolocation Network Audit: {'Passed' if loc_ok else 'Reputation Alert/VPN'}</div>", unsafe_allow_html=True)
-            
-            st.markdown("</div>", unsafe_allow_html=True)
-            
-            # Missing inputs check
-            compiled_data = {**enrich_res.get("current_data", {}), **enrich_res.get("enriched_data", {})}
-            needs_input = enrich_res.get("need_user_input", [])
-            missing_fields = []
-            for key in DOMAIN_REQUIREMENTS.get(target_domain, []):
-                if key not in compiled_data or compiled_data[key] == "" or compiled_data[key] is None:
-                    missing_fields.append(key)
+        # ─── STEP 1 — Document Upload ─────────────────────────────────────────
+        elif step == 1:
+            st.markdown(
+                '<div style="margin-bottom:20px;">'
+                '<p style="color:#6b7280; font-size:0.9rem; margin:0;">'
+                'Upload clear scans or photos of the following documents. '
+                'Each should be a single file — front and back combined (or just front if only one side applies).'
+                '</p></div>',
+                unsafe_allow_html=True,
+            )
+
+            uploaded_files: dict = {}
+
+            for doc_key in all_doc_keys:
+                meta = DOC_TYPE_META.get(doc_key, {})
+                st.markdown(
+                    f'<div class="doc-upload-card">'
+                    f'<div class="doc-upload-title">{meta.get("icon","📄")} {meta.get("label","Document")}</div>'
+                    f'<div class="doc-upload-sub">{meta.get("sublabel","")}</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+                uploaded = st.file_uploader(
+                    f"Upload {meta.get('label', 'document')}",
+                    key=f"upload_{doc_key}",
+                    type=meta.get("accept", ["png", "jpg", "jpeg", "pdf"]),
+                    help=meta.get("help", ""),
+                    label_visibility="collapsed",
+                )
+                if uploaded:
+                    uploaded_files[doc_key] = uploaded
+
+            st.markdown('<div style="margin-top:16px;"></div>', unsafe_allow_html=True)
+
+            primary_keys = doc_reqs.get("primary", [])
+            all_primary_uploaded = all(k in uploaded_files for k in primary_keys)
+
+            if st.button("Continue → Capture Selfie", use_container_width=True):
+                if not all_primary_uploaded:
+                    missing_labels = [
+                        DOC_TYPE_META.get(k, {}).get("label", k)
+                        for k in primary_keys
+                        if k not in uploaded_files
+                    ]
+                    st.error(f"Please upload required documents: {', '.join(missing_labels)}")
+                else:
+                    # Save uploaded files to temp paths
+                    saved_paths = {}
+                    for doc_key, uf in uploaded_files.items():
+                        ext = Path(uf.name).suffix or ".jpg"
+                        tmp = tempfile.NamedTemporaryFile(
+                            delete=False, suffix=ext,
+                            prefix=f"kyc_{doc_key}_"
+                        )
+                        tmp.write(uf.read())
+                        tmp.close()
+                        saved_paths[doc_key] = tmp.name
+
+                    st.session_state.kyc_uploaded_paths = saved_paths
+                    st.session_state.kyc_step = 2
                     
-            fields_needing_input = list(set(needs_input + missing_fields))
-            enriched_fields = [task["field"] for task in enrich_res.get("enrichment_tasks", []) if task["status"] == "SUCCESS"]
-            fields_needing_input = [f for f in fields_needing_input if f not in enriched_fields]
-            
-            if fields_needing_input:
-                st.markdown("<h5 style='color:#7A1D5D;'>Additional Ingestion Information Needed</h5>", unsafe_allow_html=True)
-                with st.form("missing_attributes_ingestion"):
+                    new_msg = (
+                        "Documents received! 📄 I'm reading your documents in the background. "
+                        "While that's happening, please take a live selfie below so I can verify your identity."
+                    )
+                    st.session_state.kyc_pending_messages = [new_msg]
+                    st.session_state.kyc_next_avatar = "idle"
+                    st.rerun()
+
+        # ─── STEP 2 — Selfie ─────────────────────────────────────────────────
+        elif step == 2:
+            st.markdown(
+                '<h4 style="color:#7A1D5D; margin-top:0; margin-bottom:6px;">'
+                'Live Selfie Capture</h4>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<p style="color:#6b7280; font-size:0.88rem; margin-bottom:18px;">'
+                'Centre your face in the frame, ensure good lighting, and click the capture button. '
+                'This photo will be matched against your ID document.'
+                '</p>',
+                unsafe_allow_html=True,
+            )
+
+            selfie = st.camera_input("Capture live selfie", label_visibility="collapsed")
+
+            if selfie:
+                st.markdown('<div style="margin-top:10px;"></div>', unsafe_allow_html=True)
+                if st.button("Submit & Begin Verification →", use_container_width=True):
+                    # Save selfie
+                    tmp_selfie = tempfile.NamedTemporaryFile(
+                        delete=False, suffix=".jpg", prefix="kyc_selfie_"
+                    )
+                    tmp_selfie.write(selfie.getvalue())
+                    tmp_selfie.close()
+                    st.session_state.kyc_selfie_path = tmp_selfie.name
+
+                    new_msg = (
+                        "Selfie captured! ✅ Now running the full verification pipeline — "
+                        "document analysis, biometrics, compliance screening, and risk assessment. "
+                        "Please wait while I process everything..."
+                    )
+                    st.session_state.kyc_pending_messages = [new_msg]
+                    st.session_state.kyc_next_avatar = "thinking"
+                    st.session_state.kyc_step = 3
+                    st.rerun()
+
+        # ─── STEP 3 — Processing (Orchestrator) ──────────────────────────────
+        elif step == 3:
+            st.markdown(
+                '<h4 style="color:#7A1D5D; margin-top:0; margin-bottom:8px;">'
+                'Verification in Progress</h4>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<p style="color:#6b7280; font-size:0.88rem; margin-bottom:20px;">'
+                'The KYC agent is running your complete verification. Follow the updates in the chat on the right.'
+                '</p>',
+                unsafe_allow_html=True,
+            )
+
+            # Animated processing indicator
+            st.markdown(
+                '<div class="processing-indicator">'
+                '<div class="dot-pulse"><span></span><span></span><span></span></div>'
+                'Running agentic KYC pipeline — please do not close this tab.'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+
+            progress_bar = st.progress(0, text="Initialising orchestrator...")
+
+            try:
+                from orchestrator import kyc_orchestrator, KYCOrchestratorState
+
+                initial_state: KYCOrchestratorState = {
+                    "domain": domain,
+                    "purpose_title": purpose_title,
+                    "uploaded_doc_paths": st.session_state.get("kyc_uploaded_paths", {}),
+                    "selfie_path": st.session_state.get("kyc_selfie_path", ""),
+                    "user_ip": st.session_state.get("kyc_user_ip", "127.0.0.1"),
+                    "agent_messages": [],
+                    "errors": [],
+                }
+
+                # Run the orchestrator — synchronous, all 6 nodes
+                node_labels = [
+                    "Reading documents...",
+                    "Verifying identity & compliance...",
+                    "Running financial assessment...",
+                    "Enriching profile data...",
+                    "Fusing risk signals...",
+                    "Computing final decision...",
+                ]
+
+                # Progress updates as it runs
+                progress_bar.progress(10, text=node_labels[0])
+                result = kyc_orchestrator.invoke(initial_state)
+                progress_bar.progress(100, text="Complete!")
+
+                st.session_state.kyc_orchestrator_result = result
+
+                # Queue orchestrator agent messages for streaming in right column
+                agent_msgs = result.get("agent_messages", [])
+                st.session_state.kyc_pending_messages = agent_msgs
+                st.session_state.kyc_next_avatar = "idle"
+                st.session_state.kyc_step = 4
+                st.rerun()
+
+            except Exception as exc:
+                st.error(f"Orchestrator encountered an error: {exc}")
+                st.code(traceback.format_exc())
+                if st.button("Retry from Start", use_container_width=True):
+                    reset_kyc_state(domain, purpose_title)
+                    st.rerun()
+
+        # ─── STEP 4 — Verdict + Missing fields ───────────────────────────────
+        elif step == 4:
+            result = st.session_state.get("kyc_orchestrator_result")
+            if not result:
+                st.warning("No verification result found. Please restart.")
+                if st.button("Start Over", use_container_width=True):
+                    reset_kyc_state(domain, purpose_title)
+                    st.rerun()
+                st.markdown('</div>', unsafe_allow_html=True)
+                return
+
+            verdict = result.get("final_verdict", "HUMAN_REVIEW")
+            fusion_score = result.get("fusion_score", 0.0)
+            verdict_reasons = result.get("verdict_reasons", [])
+            need_user_input = result.get("need_user_input", [])
+            enriched_data = result.get("enriched_data", {})
+            current_data = result.get("current_data", {})
+
+            # ── Verdict banner ────────────────────────────────────────────────
+            if verdict == "APPROVE":
+                verdict_cls, verdict_icon, verdict_text = (
+                    "verdict-approve", "✅", f"APPROVED (Risk Score: {fusion_score:.2f})"
+                )
+            elif verdict == "REJECT":
+                verdict_cls, verdict_icon, verdict_text = (
+                    "verdict-reject", "🚨", f"REJECTED (Risk Score: {fusion_score:.2f})"
+                )
+            else:
+                verdict_cls, verdict_icon, verdict_text = (
+                    "verdict-review", "⚠️", f"MANUAL REVIEW (Risk Score: {fusion_score:.2f})"
+                )
+
+            st.markdown(
+                f'<div class="verdict-card {verdict_cls}">{verdict_icon} KYC {verdict_text}</div>',
+                unsafe_allow_html=True,
+            )
+
+            # ── Compliance summary ────────────────────────────────────────────
+            checks_html = ""
+            face_status = result.get("face_match", {}).get("status", "error")
+            liveness_status = result.get("liveness", {}).get("status", "error")
+            pep_status = result.get("pep", {}).get("status", "error")
+            san_status = result.get("sanctions", {}).get("status", "error")
+            loc_status = result.get("location", {}).get("status", "clear")
+            ip_status = result.get("ip_check", {}).get("status", "clear")
+
+            checks = [
+                ("Facial Biometric Match", face_status == "pass", "Identity confirmed" if face_status == "pass" else "Mismatch detected"),
+                ("Liveness Detection", liveness_status == "pass", "Live person confirmed" if liveness_status == "pass" else "Could not confirm"),
+                ("PEP Screening", pep_status == "clear", "No matches" if pep_status == "clear" else "Political exposure flagged"),
+                ("Sanctions (OFAC/UN)", san_status == "clear", "Clear" if san_status == "clear" else "Match detected"),
+                ("IP & Geolocation", ip_status == "clear", "Clean" if ip_status == "clear" else "Flagged"),
+                ("Document Integrity", len(result.get("doc_integrity_flags", [])) == 0, "No issues" if len(result.get("doc_integrity_flags", [])) == 0 else f"{len(result.get('doc_integrity_flags',[]))} flag(s)"),
+            ]
+
+            checks_rows = "".join(
+                f'<div class="check-row">'
+                f'<span style="font-size:1rem;">{"✅" if ok else "🚨" if "sanction" in label.lower() or "pep" in label.lower() else "⚠️"}</span>'
+                f'<span style="flex:1; font-weight:500;">{label}</span>'
+                f'<span style="color:#6b7280; font-size:0.82rem;">{detail}</span>'
+                f'</div>'
+                for label, ok, detail in checks
+            )
+            st.markdown(
+                f'<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; '
+                f'padding:16px 18px; margin-bottom:20px;">'
+                f'<div style="font-size:0.78rem; font-weight:700; color:#7A1D5D; '
+                f'text-transform:uppercase; letter-spacing:0.5px; margin-bottom:12px;">Verification Summary</div>'
+                f'{checks_rows}'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+            # ── Missing fields form (agent asks) ──────────────────────────────
+            compiled = {**current_data, **enriched_data}
+            # Also filter out already enriched
+            enriched_field_names = [t["field"] for t in result.get("enrichment_tasks", []) if t.get("status") == "SUCCESS"]
+            fields_still_needed = [f for f in need_user_input if f not in compiled or not compiled[f]]
+            fields_still_needed = [f for f in fields_still_needed if f not in enriched_field_names]
+
+            if fields_still_needed:
+                agent_ask_msg = (
+                    f"Almost done! I just need a few more details to complete your "
+                    f"{purpose_title} verification. Please fill in the fields below:"
+                )
+                if agent_ask_msg not in st.session_state.kyc_chat and agent_ask_msg not in st.session_state.get("kyc_pending_messages", []):
+                    st.session_state.kyc_pending_messages = [agent_ask_msg]
+                    st.session_state.kyc_next_avatar = "idle"
+                    st.rerun()
+
+                st.markdown(
+                    f'<div style="background:rgba(122,29,93,0.04); border:1px solid rgba(122,29,93,0.2); '
+                    f'border-radius:12px; padding:16px 18px; margin:14px 0;">'
+                    f'<p style="font-size:0.88rem; color:#4b5563; margin:0 0 10px 0;">'
+                    f'To complete your <strong>{purpose_title}</strong> profile, '
+                    f'I need the following details:</p></div>',
+                    unsafe_allow_html=True,
+                )
+
+                with st.form("kyc_missing_fields_form"):
                     user_inputs = {}
-                    for field in fields_needing_input:
+                    for field in fields_still_needed:
                         label = field.replace("_", " ").title()
                         if "email" in field:
-                            user_inputs[field] = st.text_input(label, placeholder="Enter email address")
+                            user_inputs[field] = st.text_input(label, placeholder="your@email.com", key=f"mf_{field}")
                         elif "phone" in field:
-                            user_inputs[field] = st.text_input(label, placeholder="Enter phone number")
+                            user_inputs[field] = st.text_input(label, placeholder="+91 XXXXX XXXXX", key=f"mf_{field}")
                         elif "wallet" in field:
-                            user_inputs[field] = st.text_input(label, placeholder="Enter crypto wallet address")
-                        elif "income" in field or "liabilities" in field or "score" in field:
-                            user_inputs[field] = st.number_input(label, step=1, value=0)
+                            user_inputs[field] = st.text_input(label, placeholder="0x...", key=f"mf_{field}")
+                        elif any(x in field for x in ["income", "liabilities", "score", "emi"]):
+                            user_inputs[field] = st.number_input(label, min_value=0, step=1000, key=f"mf_{field}")
                         elif "dob" in field:
-                            user_inputs[field] = st.text_input(label, placeholder="YYYY-MM-DD")
+                            user_inputs[field] = st.text_input(label, placeholder="YYYY-MM-DD", key=f"mf_{field}")
+                        elif "type" in field or "status" in field:
+                            options = {
+                                "employment_type": ["salaried", "self_employed", "freelancer", "student", "retired", "unemployed"],
+                                "business_type": ["private_limited", "sole_proprietor", "partnership", "llp"],
+                            }.get(field, [])
+                            if options:
+                                user_inputs[field] = st.selectbox(label, options, key=f"mf_{field}")
+                            else:
+                                user_inputs[field] = st.text_input(label, key=f"mf_{field}")
                         else:
-                            user_inputs[field] = st.text_input(label, placeholder=f"Enter {label.lower()}")
-                            
-                    submit_btn = st.form_submit_button("Submit missing compliance attributes", use_container_width=True)
-                    
-                    if submit_btn:
-                        new_data = {**enrich_res.get("current_data", {}), **enrich_res.get("enriched_data", {}), **user_inputs}
+                            user_inputs[field] = st.text_input(label, placeholder=f"Enter {label.lower()}", key=f"mf_{field}")
+
+                    submitted = st.form_submit_button("Submit & Complete Verification", use_container_width=True)
+
+                    if submitted:
+                        # Re-run enrichment with new data
+                        from orchestrator import enrichment_node, risk_fusion_node, decision_node
+
+                        new_current = {**compiled, **{k: v for k, v in user_inputs.items() if v}}
                         updated_state = {
-                            "domain": target_domain,
-                            "current_data": new_data,
-                            "missing_attributes": [],
-                            "can_be_enriched": [],
+                            **result,
+                            "current_data": new_current,
                             "need_user_input": [],
                             "enriched_data": {},
                             "enrichment_tasks": [],
-                            "errors": []
                         }
-                        
-                        with st.spinner("Updating compliance schema profile..."):
-                            new_enrich_res = enrichment_agent.invoke(updated_state)
-                            st.session_state.enrichment_state = new_enrich_res
-                            st.session_state.avatar_state = "speaking"
-                            st.session_state.chat_history.append({
-                                "role": "agent",
-                                "content": "Ingestion profile updated! Missing fields resolved successfully."
-                            })
-                            st.success("✓ Onboarding parameters updated!")
-                            time.sleep(0.6)
-                            st.rerun()
-            else:
-                st.markdown(f"""
-                <div class='agent-bubble' style='background-color: rgba(122, 29, 93, 0.1); border: 1px solid rgba(122, 29, 93, 0.3); color: #7A1D5D;'>
-                    <div class='agent-name' style='color:#7A1D5D;'>KYC Compliance Agent</div>
-                    ✓ All compliance attributes for <strong>{purpose_title}</strong> are fully resolved and enriched. Onboarding is complete! Thank you.
-                </div>
-                """, unsafe_allow_html=True)
-                st.balloons()
-                
-                # Option to clear session and re-run
-                if st.button("Start New KYC Ingestion Verification", use_container_width=True):
-                    reset_verification_state(target_domain)
-                    st.rerun()
-                    
-        st.markdown('</div>', unsafe_allow_html=True)
-        
-    with col_chat:
-        st.markdown('<div class="chat-assistant-container">', unsafe_allow_html=True)
-        
-        # Determine the video avatar source based on avatar state
-        avatar_file = "KYC_Agent_Speaking.mp4" if st.session_state.avatar_state == "speaking" else "KYC_Agent_Thinking.mp4"
-        
-        # Render the circular avatar
-        st.markdown(
-            f'<div class="avatar-circular-frame">'
-            f'<video autoplay loop muted playsinline class="avatar-video-element">'
-            f'<source src="/app/static/{avatar_file}" type="video/mp4">'
-            f'</video>'
-            f'</div>',
-            unsafe_allow_html=True
-        )
-        
-        # Scrollable feed container
-        st.markdown('<div class="chat-feed-scrollable">', unsafe_allow_html=True)
-        for msg in st.session_state.chat_history:
-            if msg["role"] == "user":
-                st.markdown(f'''
-                <div class="user-bubble">
-                    <div class="user-name">You</div>
-                    {msg["content"]}
-                </div>
-                ''', unsafe_allow_html=True)
-            else:
-                st.markdown(f'''
-                <div class="agent-bubble">
-                    <div class="agent-name">KYC Compliance Agent</div>
-                    {msg["content"]}
-                </div>
-                ''', unsafe_allow_html=True)
-        st.markdown('</div>', unsafe_allow_html=True)
-        
-        # Text input box for interactive chatting
-        chat_query = st.chat_input("Ask the KYC compliance agent...")
-        if chat_query:
-            st.session_state.chat_history.append({"role": "user", "content": chat_query})
-            st.session_state.avatar_state = "speaking"
-            
-            q_lower = chat_query.lower()
-            if "hi" in q_lower or "hello" in q_lower:
-                response_text = f"Hello! I am ready to guide you. Currently, we are at **Step {st.session_state.verification_step}** of the KYC Verification for **{purpose_title}**. Please proceed by interacting with the card on the left."
-            elif "help" in q_lower or "what" in q_lower:
-                if st.session_state.verification_step == 1:
-                    response_text = "To start, please choose your ID document type (Aadhaar or Passport), fill in the ID number, address, and pincode, upload your document scans, and click the 'Verify' button."
-                elif st.session_state.verification_step == 2:
-                    response_text = "Please capture a clear photo of your face using your webcam selfie input. Make sure your face is centered and clearly lit, then click 'Proceed to Screening'."
-                elif st.session_state.verification_step == 3:
-                    response_text = "Please stand by. I am actively screening your files against sanctions lists, matching your selfie with the document photo, and verifying your IP location."
-                else:
-                    response_text = f"Your KYC analysis is complete with verdict: **{st.session_state.compliance_data.get('recommended_action', 'REVIEW')}**. Let me know if you need help starting a new verification!"
-            else:
-                response_text = f"Understood. Regarding your query: '{chat_query}', please make sure you follow the steps on the left card to complete the verification."
-                
-            st.session_state.chat_history.append({"role": "agent", "content": response_text})
-            st.rerun()
-            
-        st.markdown('</div>', unsafe_allow_html=True)
 
-# ---------------------------------------------------------
-# ROUTING & PAGES CONFIGURATION
-# ---------------------------------------------------------
+                        enrich_out = enrichment_node(updated_state)
+                        updated_state.update(enrich_out)
+
+                        fusion_out = risk_fusion_node(updated_state)
+                        updated_state.update(fusion_out)
+
+                        decision_out = decision_node(updated_state)
+                        updated_state.update(decision_out)
+
+                        # Merge new messages
+                        new_msgs = (
+                            enrich_out.get("agent_messages", [])
+                            + fusion_out.get("agent_messages", [])
+                            + decision_out.get("agent_messages", [])
+                        )
+                        # Deduplicate
+                        existing = set(st.session_state.kyc_chat)
+                        unique_new_msgs = [m for m in new_msgs if m not in existing]
+
+                        st.session_state.kyc_orchestrator_result = updated_state
+                        st.session_state.kyc_pending_messages = unique_new_msgs
+                        st.session_state.kyc_next_avatar = "idle"
+                        st.rerun()
+
+            else:
+                # All complete!
+                final_msg = (
+                    f"✅ Your KYC profile for **{purpose_title}** is fully complete and verified. "
+                    f"All required attributes have been resolved. Thank you!"
+                )
+                if final_msg not in st.session_state.kyc_chat and final_msg not in st.session_state.get("kyc_pending_messages", []):
+                    st.session_state.kyc_pending_messages = [final_msg]
+                    st.session_state.kyc_next_avatar = "idle"
+                    st.rerun()
+
+                st.markdown(
+                    '<div style="text-align:center; padding:20px 0;">'
+                    '<div style="font-size:3rem; margin-bottom:10px;">🎉</div>'
+                    '<p style="color:#374151; font-size:0.95rem;">Your verification is complete!</p>'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
+                st.balloons()
+
+                if st.button("Start New KYC Verification", use_container_width=True):
+                    reset_kyc_state(domain, purpose_title)
+                    st.rerun()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# HOME PAGE
+# ─────────────────────────────────────────────────────────────────────────────
+
+def home_page():
+    st.markdown(
+        """
+        <div style="text-align:center; margin:50px auto 40px auto; max-width:600px;">
+            <div style="font-size:3.5rem; margin-bottom:14px;">🛡️</div>
+            <h1 style="color:#7A1D5D; font-weight:800; font-size:2.2rem; margin:0 0 12px 0;">
+                KYC Compliance Portal
+            </h1>
+            <p style="color:#6b7280; font-size:1rem; line-height:1.6; margin:0;">
+                Intelligent, agentic identity verification powered by LangGraph.<br>
+                Select a verification channel to begin.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Cards
+    domains = [
+        ("personal_loan",      "🏦", "Bank Loan Verification",       "Identity + financial compliance checks for personal and commercial loan processing.", bank_loan_pg),
+        ("bank_account",       "💳", "Bank Account Opening",         "Register personal bank accounts with full identity compliance checks.",              bank_account_pg),
+        ("amazon_seller",      "📦", "Amazon Seller Onboarding",     "Screen business entities and verify identities for merchant accounts.",              amazon_seller_pg),
+        ("vendor_onboarding",  "🏭", "Vendor Compliance Onboarding", "Audit vendor certificates and corporate status for vendor registries.",              vendor_pg),
+        ("insurance",          "☂️", "Insurance Policy Onboarding",  "Verify policyholder claims and validate identity for insurance policies.",           insurance_pg),
+        ("crypto_exchange",    "🪙", "Crypto Exchange Registration",  "KYC/AML identity audits for cryptocurrency wallets and traders.",                   crypto_pg),
+    ]
+
+    cols = st.columns(2, gap="large")
+    for i, (domain, icon, title, desc, page) in enumerate(domains):
+        col = cols[i % 2]
+        doc_info = DOMAIN_DOC_REQUIREMENTS.get(domain, {})
+        all_doc_keys = doc_info.get("primary", []) + doc_info.get("additional", [])
+        doc_tags = " · ".join(
+            DOC_TYPE_META.get(k, {}).get("label", k) for k in all_doc_keys[:3]
+        )
+
+        with col:
+            st.markdown(
+                f"""
+                <div style="background:#fff; border-radius:16px; padding:22px 24px; margin-bottom:20px;
+                            border:1px solid #e8ecf0; box-shadow:0 4px 16px rgba(0,0,0,0.05);
+                            transition:all 0.25s ease;"
+                     onmouseover="this.style.boxShadow='0 8px 28px rgba(122,29,93,0.12)'; this.style.borderColor='#c4b5d0';"
+                     onmouseout="this.style.boxShadow='0 4px 16px rgba(0,0,0,0.05)'; this.style.borderColor='#e8ecf0';">
+                    <div style="font-size:1.8rem; margin-bottom:8px;">{icon}</div>
+                    <h3 style="color:#7A1D5D; font-weight:700; font-size:1.1rem; margin:0 0 6px 0;">{title}</h3>
+                    <p style="color:#6b7280; font-size:0.85rem; margin:0 0 12px 0; line-height:1.5;">{desc}</p>
+                    <div style="font-size:0.72rem; color:#9ca3af; font-weight:600; margin-bottom:14px;">
+                        Requires: {doc_tags}
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button(f"Launch {title}", key=f"btn_{domain}", use_container_width=True):
+                st.switch_page(page)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PAGE RUNNERS
+# ─────────────────────────────────────────────────────────────────────────────
 
 def run_bank_loan():
     kyc_verification_page("personal_loan", "🏦 Bank Loan Verification")
@@ -938,25 +1188,20 @@ def run_insurance():
 def run_crypto():
     kyc_verification_page("crypto_exchange", "🪙 Crypto Exchange Registration")
 
-# Define page objects
-home_pg = st.Page(home_page, title="Home Portal", url_path="", default=True)
-bank_loan_pg = st.Page(run_bank_loan, title="Bank Loan Ingestion", url_path="bank-loan")
-bank_account_pg = st.Page(run_bank_account, title="Bank Account Ingestion", url_path="bank-account")
-amazon_seller_pg = st.Page(run_amazon_seller, title="Amazon Seller Inboarding", url_path="amazon-seller")
-vendor_pg = st.Page(run_vendor, title="Vendor Compliance Ingestion", url_path="vendor")
-insurance_pg = st.Page(run_insurance, title="Insurance Policy Audit", url_path="insurance")
-crypto_pg = st.Page(run_crypto, title="Crypto Exchange Registration", url_path="crypto")
 
-pages = [
-    home_pg,
-    bank_loan_pg,
-    bank_account_pg,
-    amazon_seller_pg,
-    vendor_pg,
-    insurance_pg,
-    crypto_pg
-]
+# ─────────────────────────────────────────────────────────────────────────────
+# NAVIGATION
+# ─────────────────────────────────────────────────────────────────────────────
 
-# Run navigation
+home_pg          = st.Page(home_page,         title="Home Portal",             url_path="",              default=True)
+bank_loan_pg     = st.Page(run_bank_loan,     title="Bank Loan Verification",  url_path="bank-loan")
+bank_account_pg  = st.Page(run_bank_account,  title="Bank Account Opening",    url_path="bank-account")
+amazon_seller_pg = st.Page(run_amazon_seller, title="Amazon Seller Onboarding",url_path="amazon-seller")
+vendor_pg        = st.Page(run_vendor,        title="Vendor Compliance",        url_path="vendor")
+insurance_pg     = st.Page(run_insurance,     title="Insurance Policy",         url_path="insurance")
+crypto_pg        = st.Page(run_crypto,        title="Crypto Exchange",          url_path="crypto")
+
+pages = [home_pg, bank_loan_pg, bank_account_pg, amazon_seller_pg, vendor_pg, insurance_pg, crypto_pg]
+
 pg = st.navigation(pages, position="hidden")
 pg.run()
