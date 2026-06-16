@@ -31,6 +31,8 @@ class KYCOrchestratorState(TypedDict, total=False):
     purpose_title: str                   # e.g. "🏦 Bank Loan Verification"
     uploaded_doc_paths: Dict[str, str]   # {doc_type_key: temp_file_path}
     selfie_path: str                     # temp path of selfie image
+    selfie_left_path: str                # temp path of left selfie image
+    selfie_right_path: str               # temp path of right selfie image
     user_ip: str
 
     # ── Document Processing ──────────────────────────────────────────────────
@@ -99,6 +101,17 @@ def document_processing_node(state: KYCOrchestratorState) -> Dict[str, Any]:
     OCR + integrity checks on every uploaded document.
     Merges extracted fields from all docs into a single flat dict.
     """
+    # Check if document processing was already executed in background
+    if state.get("ocr_results"):
+        return {
+            "ocr_results": state["ocr_results"],
+            "extracted_fields": state["extracted_fields"],
+            "detected_faces": state["detected_faces"],
+            "doc_integrity_flags": state["doc_integrity_flags"],
+            "agent_messages": state.get("agent_messages", []),
+            "errors": state.get("errors", []),
+        }
+
     from document_processing import process_single_document
 
     doc_paths: Dict[str, str] = state.get("uploaded_doc_paths") or {}
@@ -187,6 +200,8 @@ def identity_compliance_node(state: KYCOrchestratorState) -> Dict[str, Any]:
     errors = list(state.get("errors") or [])
 
     selfie_path = state.get("selfie_path") or ""
+    selfie_left_path = state.get("selfie_left_path") or ""
+    selfie_right_path = state.get("selfie_right_path") or ""
     detected_faces = state.get("detected_faces") or []
     extracted_fields = state.get("extracted_fields") or {}
     user_ip = state.get("user_ip") or "127.0.0.1"
@@ -214,12 +229,20 @@ def identity_compliance_node(state: KYCOrchestratorState) -> Dict[str, Any]:
     if ref_photo is None:
         ref_photo = np.zeros((480, 640, 3), dtype=np.uint8)
 
-    # ── Load selfie ──────────────────────────────────────────────────────────
+    # ── Load selfies ─────────────────────────────────────────────────────────
     live_frame = np.zeros((480, 640, 3), dtype=np.uint8)
     if selfie_path and os.path.exists(selfie_path):
         loaded = cv2.imread(selfie_path)
         if loaded is not None:
             live_frame = loaded
+
+    selfie_left_img = None
+    if selfie_left_path and os.path.exists(selfie_left_path):
+        selfie_left_img = cv2.imread(selfie_left_path)
+
+    selfie_right_img = None
+    if selfie_right_path and os.path.exists(selfie_right_path):
+        selfie_right_img = cv2.imread(selfie_right_path)
 
     # ── Biometric checks ─────────────────────────────────────────────────────
     face_res = check_face_match(ref_photo, live_frame)
@@ -238,12 +261,35 @@ def identity_compliance_node(state: KYCOrchestratorState) -> Dict[str, Any]:
                 noise = np.random.normal(0, 0.4, base.shape).astype(np.int8)
                 frames.append(cv2.add(base, noise, dtype=cv2.CV_8U))
 
-    liveness_res = check_liveness(frames if frames else [live_frame])
-    liv_status = liveness_res.get("status", "error")
-    msgs.append(
-        f"{'✅' if liv_status == 'pass' else '⚠️'} Liveness detection: "
-        f"{'Live person confirmed' if liv_status == 'pass' else 'Could not confirm liveness — review required'}."
+    liveness_res = check_liveness(
+        frames=frames if frames else [live_frame],
+        selfie_center=live_frame if selfie_left_img is not None and selfie_right_img is not None else None,
+        selfie_left=selfie_left_img,
+        selfie_right=selfie_right_img
     )
+    liv_status = liveness_res.get("status", "error")
+    
+    if liveness_res.get("method") == "dlib_multiview_pose":
+        center_r = liveness_res.get("center_ratio", 0.0)
+        left_r = liveness_res.get("left_ratio", 0.0)
+        right_r = liveness_res.get("right_ratio", 0.0)
+        diff_r = liveness_res.get("pose_diff", 0.0)
+        
+        if liv_status == "pass":
+            msgs.append(
+                f"✅ Multi-angle face pose verification passed. Ratios: "
+                f"Center={center_r:.2f}, Left={left_r:.2f}, Right={right_r:.2f} (diff={diff_r:.2f}). "
+                f"Biometric movement checks confirm a live person."
+            )
+        else:
+            msgs.append(
+                f"⚠️ Multi-angle face pose verification failed: {liveness_res.get('msg', 'incorrect rotation sequence')}."
+            )
+    else:
+        msgs.append(
+            f"{'✅' if liv_status == 'pass' else '⚠️'} Liveness detection (fallback): "
+            f"{'Live person confirmed' if liv_status == 'pass' else 'Could not confirm liveness — review required'}."
+        )
 
     # ── Compliance screening ─────────────────────────────────────────────────
     msgs.append("🛡️ Scanning PEP and global sanctions registries...")

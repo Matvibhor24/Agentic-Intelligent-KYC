@@ -36,6 +36,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Prevent TensorFlow/Keras from trying to access ~/.keras/keras.json outside workspace sandbox
+os.environ["KERAS_HOME"] = str(Path(__file__).parent / ".keras")
+
 import cv2
 import numpy as np
 import requests
@@ -56,7 +59,7 @@ LIVENESS_FRAMES = 100    # webcam frames to capture for blink analysis
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
 LLM_API_KEY  = os.getenv("LLM_EMPTY_KEY", "")
-LLM_MODEL    = os.getenv("LLM_MODEL", "meta-llama/llama-3.3-70b-instruct")
+LLM_MODEL    = os.getenv("LLM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
 
 # ── DATA — loaded once at import ────────────────────────────────────────────────
 
@@ -81,6 +84,9 @@ class KYCSession:
     reference_photo: np.ndarray   # passport / ID photo (BGR)
     live_frame:      np.ndarray   # last captured frame (for face match)
     frames:          list          # all 30 frames (for liveness blink analysis)
+    selfie_center:   np.ndarray | None = None
+    selfie_left:     np.ndarray | None = None
+    selfie_right:    np.ndarray | None = None
 
 
 def create_kyc_session() -> KYCSession:
@@ -266,12 +272,123 @@ def _compare_exact_field(
         flags.append(flag_code)
 
 
-def check_liveness(frames: list) -> dict:
+def _calculate_pose_ratio(img: np.ndarray) -> float | None:
     """
-    Blink detection via dlib EAR (Eye Aspect Ratio).
+    Detect the face and calculate the pose ratio using eye-nose landmarks.
+    Ratio = (nose_x - left_eye_x) / (right_eye_x - left_eye_x).
+    Returns ratio if successful, or None on failure.
+    """
+    if img is None or img.size == 0:
+        return None
+    try:
+        import dlib
+        pred_path = DATA_DIR / "shape_predictor_68_face_landmarks.dat"
+        if not pred_path.exists():
+            return None
+
+        detector = dlib.get_frontal_face_detector()
+        predictor = dlib.shape_predictor(str(pred_path))
+
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        faces = detector(gray, 0)
+        if not faces:
+            return None
+
+        # Analyze the largest detected face
+        face = max(faces, key=lambda f: (f.right() - f.left()) * (f.bottom() - f.top()))
+        shape = predictor(gray, face)
+
+        # Left eye center (avg of landmarks 36 to 41)
+        left_eye_x = float(np.mean([shape.part(j).x for j in range(36, 42)]))
+        # Right eye center (avg of landmarks 42 to 47)
+        right_eye_x = float(np.mean([shape.part(j).x for j in range(42, 48)]))
+        # Nose tip landmark (30)
+        nose_x = float(shape.part(30).x)
+
+        d_total = right_eye_x - left_eye_x
+        if d_total == 0:
+            return None
+
+        return (nose_x - left_eye_x) / d_total
+    except Exception as e:
+        logger.warning("Pose ratio calculation failed: %s", e)
+        return None
+
+
+def check_liveness(
+    frames: list,
+    selfie_center: np.ndarray | None = None,
+    selfie_left: np.ndarray | None = None,
+    selfie_right: np.ndarray | None = None
+) -> dict:
+    """
+    Blink detection via dlib EAR (Eye Aspect Ratio) or multi-pose face alignment verification.
     Falls back to motion-variance when dlib is not installed.
-    Returns: {tool, status, blinks, method, risk, msg}
+    Returns: {tool, status, method, risk, msg, ...}
     """
+    # ── Multi-pose movement verification ──
+    if selfie_center is not None and selfie_left is not None and selfie_right is not None:
+        try:
+            r_center = _calculate_pose_ratio(selfie_center)
+            r_left = _calculate_pose_ratio(selfie_left)
+            r_right = _calculate_pose_ratio(selfie_right)
+
+            if r_center is None or r_left is None or r_right is None:
+                return {
+                    "tool": "liveness",
+                    "status": "fail",
+                    "method": "dlib_multiview_pose",
+                    "risk": "HIGH",
+                    "msg": f"Face or landmarks not detected in all three poses: Center={r_center}, Left={r_left}, Right={r_right}"
+                }
+
+            # Verify head pose ratios:
+            # 1. Center face should be balanced
+            center_ok = (0.40 <= r_center <= 0.60)
+            # 2. Left and Right should deviate in opposite directions from center
+            opposite_dev = (r_left - r_center) * (r_right - r_center) < 0
+            # 3. Total rotation difference between Left and Right should be significant
+            pose_diff = abs(r_left - r_right)
+            movement_ok = (pose_diff >= 0.08)
+
+            passed = center_ok and opposite_dev and movement_ok
+            msg = f"Multi-angle check complete. Ratios: Center={r_center:.3f}, Left={r_left:.3f}, Right={r_right:.3f}. Pose difference: {pose_diff:.3f}."
+
+            if passed:
+                return {
+                    "tool": "liveness",
+                    "status": "pass",
+                    "method": "dlib_multiview_pose",
+                    "center_ratio": round(r_center, 4),
+                    "left_ratio": round(r_left, 4),
+                    "right_ratio": round(r_right, 4),
+                    "pose_diff": round(pose_diff, 4),
+                    "risk": "LOW",
+                    "msg": msg
+                }
+            else:
+                detailed_fail = []
+                if not center_ok:
+                    detailed_fail.append("Center face not aligned directly to camera")
+                if not opposite_dev:
+                    detailed_fail.append("Did not detect opposite head turns (left vs right)")
+                if not movement_ok:
+                    detailed_fail.append("Insufficient head movement rotation")
+                return {
+                    "tool": "liveness",
+                    "status": "fail",
+                    "method": "dlib_multiview_pose",
+                    "center_ratio": round(r_center, 4),
+                    "left_ratio": round(r_left, 4),
+                    "right_ratio": round(r_right, 4),
+                    "pose_diff": round(pose_diff, 4),
+                    "risk": "HIGH",
+                    "msg": f"Liveness check failed: {'; '.join(detailed_fail)}. Details: {msg}"
+                }
+        except Exception as exc:
+            logger.error("Pose-based check_liveness failed: %s", exc)
+
+    # ── Fallback to Blink EAR or Motion Variance ──
     if not frames or len(frames) < 2:
         return {
             "tool": "liveness",
@@ -576,6 +693,10 @@ def calculate_risk(results: dict) -> dict:
     dpm = results.get("doc_photo_match",      {})   # passport ref vs Aadhaar card photo
     dc  = results.get("document_consistency", {})   # Dolphin cross-document field check
 
+    # Check for any exceptions/errors in compliance tool runs to prevent security bypasses
+    has_errors = any(v.get("status") == "error" for v in results.values() if isinstance(v, dict))
+    error_count = sum(1 for v in results.values() if isinstance(v, dict) and v.get("status") == "error")
+
     score = 0.0
     if lv.get("status")  == "fail":            score += 0.40
     if fm.get("status")  == "fail":            score += 0.40
@@ -586,6 +707,9 @@ def calculate_risk(results: dict) -> dict:
     if loc.get("country_mismatch"):            score += 0.15
     if dpm.get("status") == "fail":            score += 0.40
     if dc.get("status")  == "flagged":         score += 0.35
+
+    # Penalize for execution errors to force review
+    score += error_count * 0.30
     score = min(round(score, 4), 1.0)
 
     # Any hard biometric failure or document-field tampering indicator → FAIL
@@ -598,12 +722,12 @@ def calculate_risk(results: dict) -> dict:
     )
     if hard_fail:
         overall = "FAIL"
-    elif pep.get("status") == "flagged":
+    elif pep.get("status") == "flagged" or has_errors:
         overall = "ESCALATE"
     else:
         overall = "PASS"
 
-    action = "REJECT" if score >= 0.60 else ("HUMAN_REVIEW" if score >= 0.30 else "APPROVE")
+    action = "REJECT" if score >= 0.60 else ("HUMAN_REVIEW" if (score >= 0.30 or has_errors) else "APPROVE")
     return {"overall_status": overall, "risk_score": score, "recommended_action": action}
 
 

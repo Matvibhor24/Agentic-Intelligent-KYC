@@ -2,6 +2,11 @@
 # ─────────────────────────────────────────────────────────────────────────────
 import os
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
+os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
 import streamlit as st
 import time
@@ -449,6 +454,41 @@ div.stButton > button:first-child:hover {
 # ─────────────────────────────────────────────────────────────────────────────
 # HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
+import threading
+
+class BackgroundTask:
+    """Helper class to run a function in a background daemon thread."""
+    def __init__(self, target, args=()):
+        self.result = None
+        self.exception = None
+        self._is_alive = True
+        
+        def wrapper():
+            try:
+                self.result = target(*args)
+            except Exception as e:
+                self.exception = e
+            finally:
+                self._is_alive = False
+                
+        self.thread = threading.Thread(target=wrapper, daemon=True)
+        self.thread.start()
+        
+    def is_alive(self):
+        return self._is_alive
+
+def run_bg_doc_processing(uploaded_paths):
+    """Run OCR and document processing node in a background thread."""
+    from orchestrator import document_processing_node
+    state = {
+        "uploaded_doc_paths": uploaded_paths,
+        "agent_messages": [],
+        "errors": []
+    }
+    try:
+        return document_processing_node(state)
+    except Exception as e:
+        return {"errors": [str(e)], "agent_messages": [f"⚠️ Document processing background thread failed: {e}"]}
 
 def render_stepper(current_step: int, total_steps: int = 4):
     steps = [
@@ -624,6 +664,13 @@ def reset_kyc_state(domain: str, purpose_title: str):
         "kyc_orchestrator_result": None,
         "kyc_uploaded_paths": {},
         "kyc_selfie_path": None,
+        "kyc_selfie_left_path": None,
+        "kyc_selfie_right_path": None,
+        "kyc_selfie_sub_step": 0,
+        "kyc_selfie_center_val": None,
+        "kyc_selfie_left_val": None,
+        "kyc_selfie_right_val": None,
+        "kyc_doc_processing_task": None,
         "kyc_user_ip": st.session_state.get("kyc_user_ip", "127.0.0.1"),
     })
 
@@ -810,41 +857,156 @@ def kyc_verification_page(domain: str, purpose_title: str):
 
         # ─── STEP 2 — Selfie ─────────────────────────────────────────────────
         elif step == 2:
+            sub_step = st.session_state.get("kyc_selfie_sub_step", 0)
+
             st.markdown(
                 '<h4 style="color:#7A1D5D; margin-top:0; margin-bottom:6px;">'
-                'Live Selfie Capture</h4>',
+                'Liveness & Selfie Verification</h4>',
                 unsafe_allow_html=True,
             )
             st.markdown(
-                '<p style="color:#6b7280; font-size:0.88rem; margin-bottom:18px;">'
-                'Centre your face in the frame, ensure good lighting, and click the capture button. '
-                'This photo will be matched against your ID document.'
+                '<p style="color:#6b7280; font-size:0.88rem; margin-bottom:12px;">'
+                'To verify your identity and confirm liveness, please capture three views. '
+                'Follow the directions below to complete the face alignment verification.'
                 '</p>',
                 unsafe_allow_html=True,
             )
 
-            selfie = st.camera_input("Capture live selfie", label_visibility="collapsed")
+            # ── Custom Face ID Checklist UI ──
+            center_status = "active" if sub_step == 0 else ("completed" if sub_step > 0 else "")
+            left_status = "active" if sub_step == 1 else ("completed" if sub_step > 1 else "")
+            right_status = "active" if sub_step == 2 else ("completed" if sub_step > 2 else "")
 
-            if selfie:
-                st.markdown('<div style="margin-top:10px;"></div>', unsafe_allow_html=True)
-                if st.button("Submit & Begin Verification →", use_container_width=True):
-                    # Save selfie
-                    tmp_selfie = tempfile.NamedTemporaryFile(
-                        delete=False, suffix=".jpg", prefix="kyc_selfie_"
-                    )
-                    tmp_selfie.write(selfie.getvalue())
-                    tmp_selfie.close()
-                    st.session_state.kyc_selfie_path = tmp_selfie.name
+            def get_badge_html(name, status):
+                if status == "completed":
+                    return f'<span style="background:#16a34a; color:#fff; padding:4px 10px; border-radius:12px; font-weight:700; font-size:0.75rem;">✓ {name}</span>'
+                elif status == "active":
+                    return f'<span style="background:#7A1D5D; color:#fff; padding:4px 10px; border-radius:12px; font-weight:700; font-size:0.75rem; box-shadow:0 0 0 3px rgba(122,29,93,0.2);">🟢 {name}</span>'
+                else:
+                    return f'<span style="background:#dde1e7; color:#9ca3af; padding:4px 10px; border-radius:12px; font-weight:700; font-size:0.75rem;">{name}</span>'
 
-                    new_msg = (
-                        "Selfie captured! ✅ Now running the full verification pipeline — "
-                        "document analysis, biometrics, compliance screening, and risk assessment. "
-                        "Please wait while I process everything..."
-                    )
-                    st.session_state.kyc_pending_messages = [new_msg]
-                    st.session_state.kyc_next_avatar = "thinking"
-                    st.session_state.kyc_step = 3
+            st.markdown(
+                f'<div style="display:flex; justify-content:center; gap:12px; margin-bottom:18px; background:#f1f5f9; padding:8px; border-radius:14px; border:1px solid #e2e8f0;">'
+                f'{get_badge_html("1. Center Look", center_status)}'
+                f'{get_badge_html("2. Look Left", left_status)}'
+                f'{get_badge_html("3. Look Right", right_status)}'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+            if sub_step < 3:
+                # Active capture sub-steps
+                prompt_texts = [
+                    "Look directly at the camera and take a selfie.",
+                    "Turn your head slightly to the left and capture a selfie.",
+                    "Turn your head slightly to the right and capture a selfie."
+                ]
+                st.markdown(
+                    f'<div style="background:rgba(122,29,93,0.04); border-left:4px solid #7A1D5D; padding:12px 16px; border-radius:0 10px 10px 0; margin-bottom:16px;">'
+                    f'<strong style="color:#7A1D5D; font-size:0.92rem;">Action Required:</strong><br>'
+                    f'<span style="font-size:0.88rem; color:#4b5563;">{prompt_texts[sub_step]}</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+                # Capture camera input for current direction
+                selfie = st.camera_input(f"Capture {prompt_texts[sub_step]}", key=f"selfie_cap_{sub_step}", label_visibility="collapsed")
+
+                if selfie:
+                    if sub_step == 0:
+                        st.session_state.kyc_selfie_center_val = selfie.getvalue()
+                        st.session_state.kyc_selfie_sub_step = 1
+                        st.session_state.kyc_pending_messages = [
+                            "Center view recorded! 🟢 Now, please turn your head slightly to the left and capture a selfie."
+                        ]
+                    elif sub_step == 1:
+                        st.session_state.kyc_selfie_left_val = selfie.getvalue()
+                        st.session_state.kyc_selfie_sub_step = 2
+                        st.session_state.kyc_pending_messages = [
+                            "Left angle recorded! 🟢 Finally, turn your head slightly to the right and capture a selfie."
+                        ]
+                    elif sub_step == 2:
+                        st.session_state.kyc_selfie_right_val = selfie.getvalue()
+                        st.session_state.kyc_selfie_sub_step = 3
+                        st.session_state.kyc_pending_messages = [
+                            "Right angle recorded! 🟢 All three views captured successfully. You can now submit your verification."
+                        ]
+                    st.session_state.kyc_next_avatar = "idle"
                     st.rerun()
+
+            else:
+                # All 3 captured: show them as nice green-bordered previews side by side
+                st.markdown(
+                    '<div style="background:rgba(22,163,74,0.04); border-left:4px solid #16a34a; padding:12px 16px; border-radius:0 10px 10px 0; margin-bottom:18px;">'
+                    '<strong style="color:#15803d; font-size:0.92rem;">Liveness capture complete!</strong><br>'
+                    '<span style="font-size:0.88rem; color:#4b5563;">All three biometric poses have been recorded. Click submit to proceed.</span>'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
+
+                # Show thumbnails side-by-side using Streamlit columns
+                t_cols = st.columns(3)
+                labels = ["Center Look", "Left Pose", "Right Pose"]
+                vals = [
+                    st.session_state.kyc_selfie_center_val,
+                    st.session_state.kyc_selfie_left_val,
+                    st.session_state.kyc_selfie_right_val
+                ]
+                
+                for idx, col in enumerate(t_cols):
+                    with col:
+                        st.markdown(
+                            f'<div style="text-align:center; font-size:0.75rem; font-weight:700; color:#374151; margin-bottom:6px;">{labels[idx]}</div>',
+                            unsafe_allow_html=True,
+                        )
+                        if vals[idx]:
+                            st.image(vals[idx], use_container_width=True)
+
+                st.markdown('<div style="margin-top:16px;"></div>', unsafe_allow_html=True)
+                
+                # Submit & Retake buttons
+                btn_col1, btn_col2 = st.columns([0.7, 0.3])
+                
+                with btn_col1:
+                    if st.button("Submit & Begin Verification →", use_container_width=True):
+                        # Save selfies to temp files
+                        tmp_center = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg", prefix="kyc_center_")
+                        tmp_center.write(st.session_state.kyc_selfie_center_val)
+                        tmp_center.close()
+                        
+                        tmp_left = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg", prefix="kyc_left_")
+                        tmp_left.write(st.session_state.kyc_selfie_left_val)
+                        tmp_left.close()
+                        
+                        tmp_right = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg", prefix="kyc_right_")
+                        tmp_right.write(st.session_state.kyc_selfie_right_val)
+                        tmp_right.close()
+                        
+                        st.session_state.kyc_selfie_path = tmp_center.name
+                        st.session_state.kyc_selfie_left_path = tmp_left.name
+                        st.session_state.kyc_selfie_right_path = tmp_right.name
+
+                        new_msg = (
+                            "Selfies submitted! ✅ Running the full verification pipeline — "
+                            "document analysis, biometrics, compliance screening, and risk assessment. "
+                            "Please wait while I process everything..."
+                        )
+                        st.session_state.kyc_pending_messages = [new_msg]
+                        st.session_state.kyc_next_avatar = "thinking"
+                        st.session_state.kyc_step = 3
+                        st.rerun()
+                        
+                with btn_col2:
+                    if st.button("🔄 Retake", use_container_width=True):
+                        st.session_state.kyc_selfie_sub_step = 0
+                        st.session_state.kyc_selfie_center_val = None
+                        st.session_state.kyc_selfie_left_val = None
+                        st.session_state.kyc_selfie_right_val = None
+                        st.session_state.kyc_pending_messages = [
+                            "Resetting selfie captures. Please look directly at the camera and take a center selfie."
+                        ]
+                        st.session_state.kyc_next_avatar = "idle"
+                        st.rerun()
 
         # ─── STEP 3 — Processing (Orchestrator) ──────────────────────────────
         elif step == 3:
@@ -879,6 +1041,8 @@ def kyc_verification_page(domain: str, purpose_title: str):
                     "purpose_title": purpose_title,
                     "uploaded_doc_paths": st.session_state.get("kyc_uploaded_paths", {}),
                     "selfie_path": st.session_state.get("kyc_selfie_path", ""),
+                    "selfie_left_path": st.session_state.get("kyc_selfie_left_path", ""),
+                    "selfie_right_path": st.session_state.get("kyc_selfie_right_path", ""),
                     "user_ip": st.session_state.get("kyc_user_ip", "127.0.0.1"),
                     "agent_messages": [],
                     "errors": [],
