@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 DATA_DIR     = Path(__file__).parent / "data"
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
 LLM_API_KEY  = os.getenv("LLM_EMPTY_KEY", "")
-LLM_MODEL    = os.getenv("LLM_MODEL", "meta-llama/llama-3.3-70b-instruct")
+LLM_MODEL    = os.getenv("LLM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
 
 # Thresholds
 INCOME_VARIANCE_PCT   = 20.0          # >20 % declared vs. verified → flag
@@ -75,14 +75,15 @@ OCCUPATION_BANDS: dict[str, tuple[int, int]] = {
 
 # Risk engine weights
 WEIGHTS = {
-        "income_mismatch":      0.30,
-        "source_of_funds":      0.25,
-        "aml_structuring":      0.30,
-        "debt_burden":          0.20,
-        "spending_anomaly":     0.15,
-        "profile_inconsistency":0.20,
-        "pep_sanctions":        0.40, # High weight for PEP/Sanctions
-        "adverse_media":        0.35, # High weight for Adverse Media
+        "income_mismatch":         0.30,
+        "source_of_funds":         0.25,
+        "aml_structuring":         0.30,
+        "debt_burden":             0.20,
+        "spending_anomaly":        0.15,
+        "profile_inconsistency":   0.20,
+        "pep_sanctions":           0.40, # High weight for PEP/Sanctions
+        "adverse_media":           0.35, # High weight for Adverse Media
+        "document_loading_failure": 0.40, # High weight for document loading issues
     }
 REJECT_THRESHOLD = 0.60
 REVIEW_THRESHOLD = 0.30
@@ -424,6 +425,7 @@ def calculate_risk(results: dict[str, dict]) -> dict:
         "profile_consistency": "profile_inconsistency",
         "pep_sanctions":       "pep_sanctions",
         "adverse_media":       "adverse_media",
+        "document_loading":    "document_loading_failure",
     }
     score = sum(
         WEIGHTS[weight_key]
@@ -510,21 +512,20 @@ def run_financial_assessment(
     logger.info("Financial assessment started customer=%s", name)
 
     docs = {}
+    load_errors = []
     for k, v in document_paths.items():
         try:
             docs[k] = _load(v)
         except DocumentLoadError as exc:
             logger.warning("Document loading failed for %s: %s", k, exc)
-            # If a document fails to load, we proceed with an empty dict for it
-            # This will be flagged by other checks that rely on this data
             docs[k] = {}
+            load_errors.append(k)
 
     d    = _extract(docs)
 
     # Run PEP/Sanctions and Adverse Media checks first
     pep_sanctions_result = check_pep_sanctions(name)
     adverse_media_result = check_adverse_media(name)
-
 
     results = {
         "pep_sanctions":       pep_sanctions_result,
@@ -536,6 +537,15 @@ def run_financial_assessment(
         "spending_behaviour":  check_spending_behaviour(d, clerk_output),
         "profile_consistency": check_profile_consistency(clerk_output),
     }
+
+    if load_errors:
+        results["document_loading"] = {
+            "tool": "document_loading",
+            "status": "flagged",
+            "flags": [f"FAILED_TO_LOAD_{k.upper()}" for k in load_errors],
+            "risk": "HIGH",
+            "msg": f"Failed to load documents: {', '.join(load_errors)}"
+        }
 
     risk = calculate_risk(results)
     logger.info("Assessment complete customer=%s score=%.4f action=%s",
@@ -571,6 +581,8 @@ def run_financial_assessment(
 
 # --- Main Execution Block for Demonstration ---
 if __name__ == "__main__":
+    import sys
+    sys.path.append(str(Path(__file__).parent / "data"))
     from generate_dummy_data import generate_dummy_data
     print("--- Running KYC/AML Risk Scoring with Dummy Data ---")
 
