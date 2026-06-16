@@ -2,6 +2,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 import os
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
+os.environ["DEEPFACE_HOME"] = r"E:\Agentic KYC"
 
 import streamlit as st
 import time
@@ -12,6 +13,9 @@ import cv2
 from pathlib import Path
 
 # Local imports
+import model_preloader
+model_preloader.start_preloading()
+
 from domain_docs import DOMAIN_DOC_REQUIREMENTS, DOC_TYPE_META, get_welcome_messages
 from enrichment_agent.config import DOMAIN_REQUIREMENTS
 
@@ -442,6 +446,64 @@ div.stButton > button:first-child:hover {
 
 /* Hide Streamlit's default empty element placeholders */
 [data-testid="stEmpty"] { display: none !important; }
+
+/* ── Chat collapsible items ── */
+details.chat-history-item {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
+    margin-bottom: 8px;
+    padding: 8px 12px;
+    transition: all 0.25s ease;
+}
+details.chat-history-item:hover {
+    border-color: #7A1D5D;
+    box-shadow: 0 4px 12px rgba(122,29,93,0.06);
+}
+details.chat-history-item[open] {
+    background: #ffffff;
+    border-color: #7A1D5D;
+}
+details.chat-history-item summary {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #7A1D5D;
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    outline: none;
+}
+details.chat-history-item summary::-webkit-details-marker {
+    display: none !important;
+}
+details.chat-history-item summary::marker {
+    display: none !important;
+}
+details.chat-history-item summary::after {
+    content: '▼';
+    font-size: 0.65rem;
+    color: #7A1D5D;
+    transition: transform 0.2s;
+}
+details.chat-history-item[open] summary::after {
+    transform: rotate(180deg);
+}
+.chat-history-item-content {
+    margin-top: 8px;
+    padding: 2px 4px;
+}
+.chat-history-item-content .agent-bubble {
+    margin: 0 !important;
+    padding: 8px 12px !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+.chat-history-item-content .agent-bubble .agent-label {
+    display: none !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -508,15 +570,19 @@ def render_avatar(state: str = "idle"):
 
 def render_bubble(text: str, with_cursor: bool = False) -> str:
     cursor_html = '<span class="cursor-blink"></span>' if with_cursor else ""
+    import re
+    # Convert markdown **bold** and *italic* to standard HTML tags so they parse inside HTML blocks
+    html_text = re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', text)
+    html_text = re.sub(r'\*(.*?)\*', r'<em>\1</em>', html_text)
     return (
         f'<div class="agent-bubble">'
         f'<div class="agent-label">KYC Agent</div>'
-        f'{text}{cursor_html}'
+        f'{html_text}{cursor_html}'
         f'</div>'
     )
 
 
-def stream_message_to(container, text: str, delay: float = 0.035):
+def stream_message_to(container, text: str, delay: float = 0.07):
     """Word-by-word streaming into a Streamlit empty() container."""
     words = text.split()
     displayed = ""
@@ -527,11 +593,101 @@ def stream_message_to(container, text: str, delay: float = 0.035):
     container.markdown(render_bubble(text), unsafe_allow_html=True)
 
 
+def is_relevant_message(msg: str) -> bool:
+    """Filters out background/technical 'how' messages, keeping only 'what' results."""
+    how_keywords = [
+        "reading your documents",
+        "performing biometric verification",
+        "performing compliance screening",
+        "running financial profile",
+        "cross-referencing your data",
+        "fetching ",
+        "fusing risk signals",
+        "running business rules engine"
+    ]
+    msg_lower = msg.lower()
+    for kw in how_keywords:
+        if kw in msg_lower:
+            return False
+    if msg_lower.startswith("🔍 analysing"):
+        return False
+    return True
+
+
+def get_message_heading(msg: str) -> str:
+    """Returns a user-friendly heading for each agent compliance log update."""
+    msg_lower = msg.lower()
+    
+    if "processed" in msg_lower or "identified as" in msg_lower:
+        return "📄 Document Classification"
+    if "integrity" in msg_lower:
+        return "🛡️ Document Integrity Checks"
+    if "biometric" in msg_lower or "face match" in msg_lower or "selfie" in msg_lower:
+        return "🧬 Biometric Face Verification"
+    if "pep screening" in msg_lower or "sanctions screening" in msg_lower or "pep/sanctions cross-check" in msg_lower:
+        return "🕵️ Compliance Registry Check"
+    if "geolocation" in msg_lower or "ip check" in msg_lower or "ip & geolocation" in msg_lower:
+        return "📍 Location & IP Audit"
+    if "risk assessment narrative" in msg_lower or "narrative:" in msg_lower:
+        return "📝 Risk Narrative Summary"
+    if "income profile" in msg_lower or "consistency:" in msg_lower:
+        return "💵 Income Profile Analysis"
+    if "debt-to-income" in msg_lower or "dti" in msg_lower:
+        return "📊 Debt-to-Income Audit"
+    if "financial risk score" in msg_lower or "financial risk rating" in msg_lower:
+        return "📈 Financial Risk Rating"
+    if "auto-enriched" in msg_lower:
+        return "🔗 Profile Enrichment"
+    if "details still needed" in msg_lower or "complete your profile" in msg_lower or "fill in the fields" in msg_lower:
+        return "📋 Profile Completeness"
+    if "risk fusion" in msg_lower:
+        return "⚖️ Global Risk Fusion"
+    if "kyc decision" in msg_lower or "decision:" in msg_lower:
+        return "🏛️ Final Compliance Decision"
+        
+    return "📢 KYC Agent Update"
+
+
+def render_details_bubble(msg: str, is_open: bool, with_cursor: bool = False) -> str:
+    """Renders a single message wrapped inside its own styled collapsible details tag."""
+    heading = get_message_heading(msg)
+    bubble = render_bubble(msg, with_cursor=with_cursor)
+    open_attr = "open" if is_open else ""
+    return (
+        f'<details {open_attr} class="chat-history-item">'
+        f'<summary>{heading}</summary>'
+        f'<div class="chat-history-item-content">{bubble}</div>'
+        f'</details>'
+    )
+
+
 def render_right_column(container, avatar_state: str, chat_messages: list, streaming_text: str = None):
     """Renders the entire right column (avatar + chat feed) in one markdown block to prevent Streamlit white tabs."""
-    bubbles_html = "".join(render_bubble(m) for m in chat_messages)
+    # Filter messages to only include relevant 'what' results
+    relevant_msgs = [m for m in chat_messages if is_relevant_message(m)]
+    
+    older_messages = []
+    latest_message = None
+
     if streaming_text:
-        bubbles_html += render_bubble(streaming_text, with_cursor=True)
+        older_messages = list(relevant_msgs)
+        latest_message = streaming_text
+    else:
+        if relevant_msgs:
+            older_messages = list(relevant_msgs[:-1])
+            latest_message = relevant_msgs[-1]
+        else:
+            older_messages = []
+            latest_message = None
+
+    # Render each message under its own collapsible card
+    html_items = []
+    for m in older_messages:
+        html_items.append(render_details_bubble(m, is_open=False))
+    if latest_message:
+        html_items.append(render_details_bubble(latest_message, is_open=True, with_cursor=bool(streaming_text)))
+        
+    bubbles_html = "".join(html_items)
 
     if avatar_state == "speaking":
         media_html = (
@@ -550,26 +706,22 @@ def render_right_column(container, avatar_state: str, chat_messages: list, strea
             f'<img src="/app/static/KYC_Agent_Idle.png" style="width:100%; height:100%; object-fit:cover; pointer-events:none;">'
         )
 
-    container.markdown(
-        f"""
-        <div class="chat-panel">
-            <div class="avatar-wrap">
-                <div class="avatar-pulse"></div>
-                {media_html}
-            </div>
-            <div style="text-align:center; font-size:0.75rem; font-weight:700;
-                        color:#7A1D5D; text-transform:uppercase; letter-spacing:1px;
-                        margin-bottom:10px;">KYC Compliance Agent</div>
-            <div class="chat-feed">
-                {bubbles_html}
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    # Flat layout block template
+    html_content = (
+        f'<div class="chat-panel">'
+        f'<div class="avatar-wrap">'
+        f'<div class="avatar-pulse"></div>'
+        f'{media_html}'
+        f'</div>'
+        f'<div style="text-align:center; font-size:0.75rem; font-weight:700; color:#7A1D5D; text-transform:uppercase; letter-spacing:1px; margin-bottom:10px;">KYC Agent</div>'
+        f'<div class="chat-feed">{bubbles_html}</div>'
+        f'</div>'
     )
 
+    container.markdown(html_content, unsafe_allow_html=True)
 
-def stream_new_messages(container, new_msgs: list, existing_msgs: list, delay: float = 0.03) -> list:
+
+def stream_new_messages(container, new_msgs: list, existing_msgs: list, delay: float = 0.07) -> list:
     """Streams a list of new messages word-by-word with speaking animation, updating existing messages list."""
     current_msgs = list(existing_msgs)
     for msg in new_msgs:
@@ -624,6 +776,12 @@ def reset_kyc_state(domain: str, purpose_title: str):
         "kyc_orchestrator_result": None,
         "kyc_uploaded_paths": {},
         "kyc_selfie_path": None,
+        "kyc_selfie_left_path": None,
+        "kyc_selfie_right_path": None,
+        "kyc_selfie_sub_step": 0,
+        "kyc_selfie_center_val": None,
+        "kyc_selfie_left_val": None,
+        "kyc_selfie_right_val": None,
         "kyc_user_ip": st.session_state.get("kyc_user_ip", "127.0.0.1"),
     })
 
@@ -637,8 +795,8 @@ if "kyc_step" not in st.session_state:
 
 if "kyc_user_ip" not in st.session_state:
     try:
-        import requests as _req
-        st.session_state.kyc_user_ip = _req.get("https://api.ipify.org", timeout=3).text.strip()
+        # Retrieve the native client IP
+        st.session_state.kyc_user_ip = st.context.ip_address
     except Exception:
         st.session_state.kyc_user_ip = "122.161.50.231"
 
@@ -712,28 +870,30 @@ def kyc_verification_page(domain: str, purpose_title: str):
             )
 
             # Show what docs are needed
-            st.markdown(
-                '<div style="margin: 0 0 20px 0; background:#f8fafc; border-radius:12px; '
-                'border:1px solid #e2e8f0; padding:16px 18px;">',
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                '<div style="font-size:0.8rem; font-weight:700; color:#7A1D5D; '
-                'text-transform:uppercase; letter-spacing:0.5px; margin-bottom:10px;">'
-                "Documents Required</div>",
-                unsafe_allow_html=True,
-            )
+            docs_html = ""
             for doc_key in all_doc_keys:
                 meta = DOC_TYPE_META.get(doc_key, {})
-                st.markdown(
+                docs_html += (
                     f'<div style="display:flex; align-items:center; gap:10px; padding:6px 0; '
                     f'border-bottom:1px solid #f1f5f9; font-size:0.88rem; color:#374151;">'
                     f'{meta.get("icon","📄")} <strong>{meta.get("label","Document")}</strong>'
                     f'<span style="color:#9ca3af; font-size:0.8rem;">— {meta.get("sublabel","")}</span>'
-                    f'</div>',
-                    unsafe_allow_html=True,
+                    f'</div>'
                 )
-            st.markdown('</div>', unsafe_allow_html=True)
+
+            st.markdown(
+                f"""
+                <div style="margin: 0 0 20px 0; background:#f8fafc; border-radius:12px; 
+                            border:1px solid #e2e8f0; padding:16px 18px;">
+                    <div style="font-size:0.8rem; font-weight:700; color:#7A1D5D; 
+                                text-transform:uppercase; letter-spacing:0.5px; margin-bottom:10px;">
+                        Documents Required
+                    </div>
+                    {docs_html}
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
             if st.button("Begin KYC Verification →", use_container_width=True):
                 st.session_state.kyc_step = 1
@@ -810,41 +970,155 @@ def kyc_verification_page(domain: str, purpose_title: str):
 
         # ─── STEP 2 — Selfie ─────────────────────────────────────────────────
         elif step == 2:
+            sub_step = st.session_state.get("kyc_selfie_sub_step", 0)
+
             st.markdown(
                 '<h4 style="color:#7A1D5D; margin-top:0; margin-bottom:6px;">'
-                'Live Selfie Capture</h4>',
+                'Liveness & Selfie Verification</h4>',
                 unsafe_allow_html=True,
             )
             st.markdown(
-                '<p style="color:#6b7280; font-size:0.88rem; margin-bottom:18px;">'
-                'Centre your face in the frame, ensure good lighting, and click the capture button. '
-                'This photo will be matched against your ID document.'
+                '<p style="color:#6b7280; font-size:0.88rem; margin-bottom:12px;">'
+                'To verify your identity and confirm liveness, please capture three views. '
+                'Follow the directions below to complete the face alignment verification.'
                 '</p>',
                 unsafe_allow_html=True,
             )
 
-            selfie = st.camera_input("Capture live selfie", label_visibility="collapsed")
+            # ── Pose progress badges ──
+            center_status = "active" if sub_step == 0 else ("completed" if sub_step > 0 else "")
+            left_status   = "active" if sub_step == 1 else ("completed" if sub_step > 1 else "")
+            right_status  = "active" if sub_step == 2 else ("completed" if sub_step > 2 else "")
 
-            if selfie:
-                st.markdown('<div style="margin-top:10px;"></div>', unsafe_allow_html=True)
-                if st.button("Submit & Begin Verification →", use_container_width=True):
-                    # Save selfie
-                    tmp_selfie = tempfile.NamedTemporaryFile(
-                        delete=False, suffix=".jpg", prefix="kyc_selfie_"
-                    )
-                    tmp_selfie.write(selfie.getvalue())
-                    tmp_selfie.close()
-                    st.session_state.kyc_selfie_path = tmp_selfie.name
+            def get_badge_html(name, status):
+                if status == "completed":
+                    return f'<span style="background:#16a34a; color:#fff; padding:4px 10px; border-radius:12px; font-weight:700; font-size:0.75rem;">✓ {name}</span>'
+                elif status == "active":
+                    return f'<span style="background:#7A1D5D; color:#fff; padding:4px 10px; border-radius:12px; font-weight:700; font-size:0.75rem; box-shadow:0 0 0 3px rgba(122,29,93,0.2);">🟢 {name}</span>'
+                else:
+                    return f'<span style="background:#dde1e7; color:#9ca3af; padding:4px 10px; border-radius:12px; font-weight:700; font-size:0.75rem;">{name}</span>'
 
-                    new_msg = (
-                        "Selfie captured! ✅ Now running the full verification pipeline — "
-                        "document analysis, biometrics, compliance screening, and risk assessment. "
-                        "Please wait while I process everything..."
-                    )
-                    st.session_state.kyc_pending_messages = [new_msg]
-                    st.session_state.kyc_next_avatar = "thinking"
-                    st.session_state.kyc_step = 3
+            st.markdown(
+                f'<div style="display:flex; justify-content:center; gap:12px; margin-bottom:18px; '
+                f'background:#f1f5f9; padding:8px; border-radius:14px; border:1px solid #e2e8f0;">'
+                f'{get_badge_html("1. Center Look", center_status)}'
+                f'{get_badge_html("2. Look Left",   left_status)}'
+                f'{get_badge_html("3. Look Right",  right_status)}'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+            if sub_step < 3:
+                prompt_texts = [
+                    "Look directly at the camera and take a selfie.",
+                    "Turn your head slightly to the left and capture a selfie.",
+                    "Turn your head slightly to the right and capture a selfie.",
+                ]
+                st.markdown(
+                    f'<div style="background:rgba(122,29,93,0.04); border-left:4px solid #7A1D5D; '
+                    f'padding:12px 16px; border-radius:0 10px 10px 0; margin-bottom:16px;">'
+                    f'<strong style="color:#7A1D5D; font-size:0.92rem;">Action Required:</strong><br>'
+                    f'<span style="font-size:0.88rem; color:#4b5563;">{prompt_texts[sub_step]}</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+                selfie = st.camera_input(
+                    prompt_texts[sub_step],
+                    key=f"selfie_cap_{sub_step}",
+                    label_visibility="collapsed",
+                )
+
+                if selfie:
+                    if sub_step == 0:
+                        st.session_state.kyc_selfie_center_val = selfie.getvalue()
+                        st.session_state.kyc_selfie_sub_step = 1
+                        st.session_state.kyc_pending_messages = [
+                            "Center view recorded! 🟢 Now turn your head slightly to the left and capture a selfie."
+                        ]
+                    elif sub_step == 1:
+                        st.session_state.kyc_selfie_left_val = selfie.getvalue()
+                        st.session_state.kyc_selfie_sub_step = 2
+                        st.session_state.kyc_pending_messages = [
+                            "Left angle recorded! 🟢 Finally, turn your head slightly to the right and capture a selfie."
+                        ]
+                    elif sub_step == 2:
+                        st.session_state.kyc_selfie_right_val = selfie.getvalue()
+                        st.session_state.kyc_selfie_sub_step = 3
+                        st.session_state.kyc_pending_messages = [
+                            "Right angle recorded! 🟢 All three poses captured. You can now submit your verification."
+                        ]
+                    st.session_state.kyc_next_avatar = "idle"
                     st.rerun()
+
+            else:
+                # All 3 captured — show thumbnails and Submit / Retake
+                st.markdown(
+                    '<div style="background:rgba(22,163,74,0.04); border-left:4px solid #16a34a; '
+                    'padding:12px 16px; border-radius:0 10px 10px 0; margin-bottom:18px;">'
+                    '<strong style="color:#15803d; font-size:0.92rem;">Liveness capture complete!</strong><br>'
+                    '<span style="font-size:0.88rem; color:#4b5563;">All three biometric poses have been recorded. Click submit to proceed.</span>'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
+
+                t_cols = st.columns(3)
+                labels = ["Center Look", "Left Pose", "Right Pose"]
+                vals = [
+                    st.session_state.get("kyc_selfie_center_val"),
+                    st.session_state.get("kyc_selfie_left_val"),
+                    st.session_state.get("kyc_selfie_right_val"),
+                ]
+                for idx, col in enumerate(t_cols):
+                    with col:
+                        st.markdown(
+                            f'<div style="text-align:center; font-size:0.75rem; font-weight:700; '
+                            f'color:#374151; margin-bottom:6px;">{labels[idx]}</div>',
+                            unsafe_allow_html=True,
+                        )
+                        if vals[idx]:
+                            st.image(vals[idx], use_container_width=True)
+
+                st.markdown('<div style="margin-top:16px;"></div>', unsafe_allow_html=True)
+
+                btn_col1, btn_col2 = st.columns([0.7, 0.3])
+                with btn_col1:
+                    if st.button("Submit & Begin Verification →", use_container_width=True):
+                        # Save all three selfies to temp files
+                        tmp_c = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg", prefix="kyc_center_")
+                        tmp_c.write(st.session_state.kyc_selfie_center_val); tmp_c.close()
+
+                        tmp_l = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg", prefix="kyc_left_")
+                        tmp_l.write(st.session_state.kyc_selfie_left_val); tmp_l.close()
+
+                        tmp_r = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg", prefix="kyc_right_")
+                        tmp_r.write(st.session_state.kyc_selfie_right_val); tmp_r.close()
+
+                        st.session_state.kyc_selfie_path       = tmp_c.name
+                        st.session_state.kyc_selfie_left_path  = tmp_l.name
+                        st.session_state.kyc_selfie_right_path = tmp_r.name
+
+                        new_msg = (
+                            "Selfies submitted! ✅ Running the full verification pipeline — "
+                            "document analysis, biometrics, compliance screening, and risk assessment. "
+                            "Please wait while I process everything..."
+                        )
+                        st.session_state.kyc_pending_messages = [new_msg]
+                        st.session_state.kyc_next_avatar = "thinking"
+                        st.session_state.kyc_step = 3
+                        st.rerun()
+
+                with btn_col2:
+                    if st.button("🔄 Retake", use_container_width=True):
+                        st.session_state.kyc_selfie_sub_step  = 0
+                        st.session_state.kyc_selfie_center_val = None
+                        st.session_state.kyc_selfie_left_val   = None
+                        st.session_state.kyc_selfie_right_val  = None
+                        st.session_state.kyc_pending_messages = [
+                            "Resetting selfie captures. Look directly at the camera and take your center selfie."
+                        ]
+                        st.session_state.kyc_next_avatar = "idle"
+                        st.rerun()
 
         # ─── STEP 3 — Processing (Orchestrator) ──────────────────────────────
         elif step == 3:
@@ -872,19 +1146,45 @@ def kyc_verification_page(domain: str, purpose_title: str):
             progress_bar = st.progress(0, text="Initialising orchestrator...")
 
             try:
-                from orchestrator import kyc_orchestrator, KYCOrchestratorState
+                # Wait for model preloading to finish in case it is still active
+                preloader_status = model_preloader.get_status()
+                if not preloader_status["completed"] and not preloader_status["error"]:
+                    status_container = st.empty()
+                    while not preloader_status["completed"] and not preloader_status["error"]:
+                        status_container.markdown(
+                            f'<div class="processing-indicator">'
+                            f'<div class="dot-pulse"><span></span><span></span><span></span></div>'
+                            f'Preparing verification engine — please wait...'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
+                        time.sleep(0.5)
+                        preloader_status = model_preloader.get_status()
+                    status_container.empty()
+
+                from orchestrator import (
+                    document_processing_node,
+                    identity_compliance_node,
+                    financial_assessment_node,
+                    enrichment_node,
+                    risk_fusion_node,
+                    decision_node,
+                    KYCOrchestratorState,
+                )
 
                 initial_state: KYCOrchestratorState = {
                     "domain": domain,
                     "purpose_title": purpose_title,
                     "uploaded_doc_paths": st.session_state.get("kyc_uploaded_paths", {}),
-                    "selfie_path": st.session_state.get("kyc_selfie_path", ""),
+                    "selfie_path":       st.session_state.get("kyc_selfie_path", ""),
+                    "selfie_left_path":  st.session_state.get("kyc_selfie_left_path", ""),
+                    "selfie_right_path": st.session_state.get("kyc_selfie_right_path", ""),
                     "user_ip": st.session_state.get("kyc_user_ip", "127.0.0.1"),
                     "agent_messages": [],
                     "errors": [],
                 }
 
-                # Run the orchestrator — synchronous, all 6 nodes
+                # Node labels for progress display
                 node_labels = [
                     "Reading documents...",
                     "Verifying identity & compliance...",
@@ -894,15 +1194,53 @@ def kyc_verification_page(domain: str, purpose_title: str):
                     "Computing final decision...",
                 ]
 
-                # Progress updates as it runs
-                progress_bar.progress(10, text=node_labels[0])
-                result = kyc_orchestrator.invoke(initial_state)
-                progress_bar.progress(100, text="Complete!")
+                # Run sequential nodes up to Enrichment (Node 4)
+                state = dict(initial_state)
 
-                st.session_state.kyc_orchestrator_result = result
+                progress_bar.progress(15, text=node_labels[0])
+                state.update(document_processing_node(state))
+
+                progress_bar.progress(35, text=node_labels[1])
+                state.update(identity_compliance_node(state))
+
+                progress_bar.progress(55, text=node_labels[2])
+                state.update(financial_assessment_node(state))
+
+                progress_bar.progress(75, text=node_labels[3])
+                state.update(enrichment_node(state))
+
+                # Check if user details are needed for enrichment
+                need_user_input = state.get("need_user_input", [])
+                compiled = {**(state.get("current_data") or {}), **(state.get("enriched_data") or {})}
+                enriched_field_names = [t["field"] for t in state.get("enrichment_tasks", []) if t.get("status") == "SUCCESS"]
+                fields_still_needed = [f for f in need_user_input if compiled.get(f) is None or compiled.get(f) == ""]
+                fields_still_needed = [f for f in fields_still_needed if f not in enriched_field_names]
+
+                if fields_still_needed:
+                    progress_bar.progress(100, text="Awaiting additional info...")
+                    state["agent_paused"] = True
+                else:
+                    state["agent_paused"] = False
+                    # Run Risk Fusion (Node 5)
+                    progress_bar.progress(85, text=node_labels[4])
+                    state.update(risk_fusion_node(state))
+
+                    # Run Decision (Node 6)
+                    progress_bar.progress(95, text=node_labels[5])
+                    state.update(decision_node(state))
+                    progress_bar.progress(100, text="Complete!")
+
+                    # Persist KYC details in Neo4j
+                    try:
+                        from neo4j_integration import save_kyc_to_neo4j
+                        save_kyc_to_neo4j(state)
+                    except Exception as e:
+                        print(f"Failed to save to Neo4j: {e}")
+
+                st.session_state.kyc_orchestrator_result = state
 
                 # Queue orchestrator agent messages for streaming in right column
-                agent_msgs = result.get("agent_messages", [])
+                agent_msgs = state.get("agent_messages", [])
                 st.session_state.kyc_pending_messages = agent_msgs
                 st.session_state.kyc_next_avatar = "idle"
                 st.session_state.kyc_step = 4
@@ -933,66 +1271,34 @@ def kyc_verification_page(domain: str, purpose_title: str):
             enriched_data = result.get("enriched_data", {})
             current_data = result.get("current_data", {})
 
+            # Check if agent is paused for details
+            agent_paused = result.get("agent_paused", False)
+
             # ── Verdict banner ────────────────────────────────────────────────
-            if verdict == "APPROVE":
-                verdict_cls, verdict_icon, verdict_text = (
-                    "verdict-approve", "✅", f"APPROVED (Risk Score: {fusion_score:.2f})"
+            if not agent_paused:
+                if verdict == "APPROVE":
+                    verdict_cls, verdict_icon, verdict_text = (
+                        "verdict-approve", "✅", "APPROVED"
+                    )
+                elif verdict == "REJECT":
+                    verdict_cls, verdict_icon, verdict_text = (
+                        "verdict-reject", "🚨", "REJECTED"
+                    )
+                else:
+                    verdict_cls, verdict_icon, verdict_text = (
+                        "verdict-review", "⚠️", "MANUAL REVIEW"
+                    )
+
+                st.markdown(
+                    f'<div class="verdict-card {verdict_cls}">{verdict_icon} KYC {verdict_text}</div>',
+                    unsafe_allow_html=True,
                 )
-            elif verdict == "REJECT":
-                verdict_cls, verdict_icon, verdict_text = (
-                    "verdict-reject", "🚨", f"REJECTED (Risk Score: {fusion_score:.2f})"
-                )
-            else:
-                verdict_cls, verdict_icon, verdict_text = (
-                    "verdict-review", "⚠️", f"MANUAL REVIEW (Risk Score: {fusion_score:.2f})"
-                )
-
-            st.markdown(
-                f'<div class="verdict-card {verdict_cls}">{verdict_icon} KYC {verdict_text}</div>',
-                unsafe_allow_html=True,
-            )
-
-            # ── Compliance summary ────────────────────────────────────────────
-            checks_html = ""
-            face_status = result.get("face_match", {}).get("status", "error")
-            liveness_status = result.get("liveness", {}).get("status", "error")
-            pep_status = result.get("pep", {}).get("status", "error")
-            san_status = result.get("sanctions", {}).get("status", "error")
-            loc_status = result.get("location", {}).get("status", "clear")
-            ip_status = result.get("ip_check", {}).get("status", "clear")
-
-            checks = [
-                ("Facial Biometric Match", face_status == "pass", "Identity confirmed" if face_status == "pass" else "Mismatch detected"),
-                ("Liveness Detection", liveness_status == "pass", "Live person confirmed" if liveness_status == "pass" else "Could not confirm"),
-                ("PEP Screening", pep_status == "clear", "No matches" if pep_status == "clear" else "Political exposure flagged"),
-                ("Sanctions (OFAC/UN)", san_status == "clear", "Clear" if san_status == "clear" else "Match detected"),
-                ("IP & Geolocation", ip_status == "clear", "Clean" if ip_status == "clear" else "Flagged"),
-                ("Document Integrity", len(result.get("doc_integrity_flags", [])) == 0, "No issues" if len(result.get("doc_integrity_flags", [])) == 0 else f"{len(result.get('doc_integrity_flags',[]))} flag(s)"),
-            ]
-
-            checks_rows = "".join(
-                f'<div class="check-row">'
-                f'<span style="font-size:1rem;">{"✅" if ok else "🚨" if "sanction" in label.lower() or "pep" in label.lower() else "⚠️"}</span>'
-                f'<span style="flex:1; font-weight:500;">{label}</span>'
-                f'<span style="color:#6b7280; font-size:0.82rem;">{detail}</span>'
-                f'</div>'
-                for label, ok, detail in checks
-            )
-            st.markdown(
-                f'<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; '
-                f'padding:16px 18px; margin-bottom:20px;">'
-                f'<div style="font-size:0.78rem; font-weight:700; color:#7A1D5D; '
-                f'text-transform:uppercase; letter-spacing:0.5px; margin-bottom:12px;">Verification Summary</div>'
-                f'{checks_rows}'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
 
             # ── Missing fields form (agent asks) ──────────────────────────────
             compiled = {**current_data, **enriched_data}
             # Also filter out already enriched
             enriched_field_names = [t["field"] for t in result.get("enrichment_tasks", []) if t.get("status") == "SUCCESS"]
-            fields_still_needed = [f for f in need_user_input if f not in compiled or not compiled[f]]
+            fields_still_needed = [f for f in need_user_input if compiled.get(f) is None or compiled.get(f) == ""]
             fields_still_needed = [f for f in fields_still_needed if f not in enriched_field_names]
 
             if fields_still_needed:
@@ -1046,7 +1352,7 @@ def kyc_verification_page(domain: str, purpose_title: str):
                         # Re-run enrichment with new data
                         from orchestrator import enrichment_node, risk_fusion_node, decision_node
 
-                        new_current = {**compiled, **{k: v for k, v in user_inputs.items() if v}}
+                        new_current = {**compiled, **{k: v for k, v in user_inputs.items() if v is not None and v != ""}}
                         updated_state = {
                             **result,
                             "current_data": new_current,
@@ -1058,18 +1364,39 @@ def kyc_verification_page(domain: str, purpose_title: str):
                         enrich_out = enrichment_node(updated_state)
                         updated_state.update(enrich_out)
 
-                        fusion_out = risk_fusion_node(updated_state)
-                        updated_state.update(fusion_out)
+                        # Check if any missing details are still needed
+                        need_user_input_new = updated_state.get("need_user_input", [])
+                        compiled_new = {**(updated_state.get("current_data") or {}), **(updated_state.get("enriched_data") or {})}
+                        enriched_field_names_new = [t["field"] for t in updated_state.get("enrichment_tasks", []) if t.get("status") == "SUCCESS"]
+                        fields_still_needed_new = [f for f in need_user_input_new if compiled_new.get(f) is None or compiled_new.get(f) == ""]
+                        fields_still_needed_new = [f for f in fields_still_needed_new if f not in enriched_field_names_new]
 
-                        decision_out = decision_node(updated_state)
-                        updated_state.update(decision_out)
+                        if fields_still_needed_new:
+                            updated_state["agent_paused"] = True
+                            new_msgs = enrich_out.get("agent_messages", [])
+                        else:
+                            updated_state["agent_paused"] = False
 
-                        # Merge new messages
-                        new_msgs = (
-                            enrich_out.get("agent_messages", [])
-                            + fusion_out.get("agent_messages", [])
-                            + decision_out.get("agent_messages", [])
-                        )
+                            fusion_out = risk_fusion_node(updated_state)
+                            updated_state.update(fusion_out)
+
+                            decision_out = decision_node(updated_state)
+                            updated_state.update(decision_out)
+
+                            # Persist KYC details in Neo4j
+                            try:
+                                from neo4j_integration import save_kyc_to_neo4j
+                                save_kyc_to_neo4j(updated_state)
+                            except Exception as e:
+                                print(f"Failed to save to Neo4j: {e}")
+
+                            # Merge new messages
+                            new_msgs = (
+                                enrich_out.get("agent_messages", [])
+                                + fusion_out.get("agent_messages", [])
+                                + decision_out.get("agent_messages", [])
+                            )
+
                         # Deduplicate
                         existing = set(st.session_state.kyc_chat)
                         unique_new_msgs = [m for m in new_msgs if m not in existing]

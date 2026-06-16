@@ -1,4 +1,9 @@
 # document_processing.py
+import builtins
+if __name__ != "__main__":
+    def print(*args, **kwargs):
+        pass
+
 import os
 from transformers import pipeline
 import json
@@ -322,7 +327,10 @@ def analyze_document_text(ocr_text: str) -> dict:
 
 def process_single_document(file_path: str) -> dict:
     """Orchestrates file ingestion, physical checks, OCR, and classification."""
+    print(f"\n--- [PROCESS_SINGLE_DOCUMENT START] ---")
+    print(f"File path: {file_path}")
     if not os.path.exists(file_path):
+        print(f"Error: File does not exist at {file_path}")
         return {"error": f"File does not exist: {file_path}"}
     
     _, ext = os.path.splitext(file_path.lower())
@@ -332,33 +340,58 @@ def process_single_document(file_path: str) -> dict:
     os.makedirs("extracted_faces", exist_ok=True)
     
     # 1. Run Integrity/AI checks first
+    print(f"Step 1: Running document integrity checks for extension '{ext}'...")
     integrity_result = {}
     if ext == ".pdf":
         integrity_result = analyze_pdf_integrity(file_path)
     elif ext in [".png", ".jpg", ".jpeg"]:
         integrity_result = analyze_image_integrity(file_path)
+    
+    print(f"Step 1 Output (Integrity Result):")
+    print(f"  Is Suspicious: {integrity_result.get('is_suspicious')}")
+    print(f"  Flags: {integrity_result.get('flags')}")
+    print(f"  AI Check Label: {integrity_result.get('ai_generation_check', {}).get('label')}")
+    print(f"  AI Check Score: {integrity_result.get('ai_generation_check', {}).get('score')}")
         
     # 2. Extract OCR Text and Faces
+    print(f"Step 2: Starting OCR text and face extraction...")
     ocr_text = ""
     detected_faces = []
     if ext == ".pdf":
+        print(f"  Converting PDF pages to images...")
         images = convert_pdf_to_images(file_path)
+        print(f"  Converted {len(images)} pages.")
         page_texts = []
         for i, img in enumerate(images):
-            page_texts.append(extract_text_from_image(img))
+            print(f"  Extracting text from page {i}...")
+            page_text = extract_text_from_image(img)
+            page_texts.append(page_text)
+            print(f"  Page {i} text length: {len(page_text)} characters.")
             output_name = f"extracted_faces/{base_name}_page_{i}"
+            print(f"  Extracting faces from page {i}...")
             faces_saved = extract_faces(img, output_name)
+            print(f"  Page {i} faces found: {len(faces_saved)}")
+            for face in faces_saved:
+                print(f"    Face path: {face.get('face_image_path')}, is_deepfake: {face.get('is_deepfake')} (score: {face.get('deepfake_score')})")
             detected_faces.extend(faces_saved)
         ocr_text = "\n\n".join(page_texts)
     elif ext in [".png", ".jpg", ".jpeg"]:
+        print(f"  Extracting text from image...")
         ocr_text = extract_text_from_image(file_path)
+        print(f"  Image text length: {len(ocr_text)} characters.")
         output_name = f"extracted_faces/{base_name}"
+        print(f"  Extracting faces from image...")
         faces_saved = extract_faces(file_path, output_name)
+        print(f"  Faces found: {len(faces_saved)}")
+        for face in faces_saved:
+            print(f"    Face path: {face.get('face_image_path')}, is_deepfake: {face.get('is_deepfake')} (score: {face.get('deepfake_score')})")
         detected_faces.extend(faces_saved)
     else:
+        print(f"Error: Unsupported file type: {ext}")
         return {"error": f"Unsupported file type: {ext}"}
         
     if not ocr_text.strip():
+        print(f"Error: No text could be extracted from the document.")
         return {
             "file_name": os.path.basename(file_path),
             "integrity_checks": integrity_result,
@@ -368,7 +401,13 @@ def process_single_document(file_path: str) -> dict:
         }
         
     # 3. Request LLM Analysis
+    print(f"Step 3: Querying Groq LLM for text parsing and classification...")
     analysis = analyze_document_text(ocr_text)
+    print(f"Step 3 Output (LLM Analysis):")
+    print(f"  Document Type: {analysis.get('document_type')}")
+    print(f"  Confidence Score: {analysis.get('confidence_score')}")
+    print(f"  Missing Fields: {analysis.get('missing_fields')}")
+    print(f"  Extracted Fields: {str(analysis.get('extracted_fields')).encode('ascii', errors='replace').decode('ascii')}")
     
     # 4. Merge results
     analysis["file_name"] = os.path.basename(file_path)
@@ -376,6 +415,7 @@ def process_single_document(file_path: str) -> dict:
     analysis["raw_text"] = ocr_text
     analysis["detected_faces"] = detected_faces
     
+    print(f"--- [PROCESS_SINGLE_DOCUMENT END] ---\n")
     return analysis
 
 

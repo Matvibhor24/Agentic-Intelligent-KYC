@@ -8,12 +8,11 @@ DOMAIN_REQUIREMENTS = {
     ],
     "personal_loan": [
         "name", "pan", "aadhaar", "address", "phone", "email",
-        "employment_type", "monthly_income",
-        "bank_statement_summary", "existing_liabilities",
+        "employment_type", "monthly_income", "existing_liabilities",
         "credit_score"
     ],
     "amazon_seller": [
-        "owner_name", "pan", "aadhaar", "gst",
+        "owner_name", "pan", "aadhaar",
         "business_name", "business_type",
         "business_age", "business_status",
         "bank_account", "website_present"
@@ -27,7 +26,7 @@ DOMAIN_REQUIREMENTS = {
     "insurance": [
         "name", "dob", "pan", "aadhaar",
         "address", "phone", "email",
-        "nominee", "risk_profile", "fraud_history"
+        "nominee", "risk_profile"
     ],
     "crypto_exchange": [
         "name", "dob", "pan", "aadhaar",

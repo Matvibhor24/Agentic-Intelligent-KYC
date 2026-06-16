@@ -31,6 +31,7 @@ import ipaddress
 import json
 import logging
 import os
+os.environ["DEEPFACE_HOME"] = r"E:\Agentic KYC"
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -268,9 +269,20 @@ def _compare_exact_field(
 
 def check_liveness(frames: list) -> dict:
     """
-    Blink detection via dlib EAR (Eye Aspect Ratio).
-    Falls back to motion-variance when dlib is not installed.
-    Returns: {tool, status, blinks, method, risk, msg}
+    Liveness detection that works in two modes:
+
+    **3-pose mode** (center + left + right selfies, len(frames) == 3):
+        Measures structural pixel difference between poses.  A real person
+        moving their head produces large inter-frame differences; a flat photo
+        or screen replay shows near-zero change.  Threshold is deliberately
+        conservative (mean diff > 3.0 grayscale units) to pass genuine captures
+        while still blocking a stationary photo attack.
+
+    **Video mode** (many frames from a webcam):
+        Primary: dlib EAR blink detection.
+        Fallback: motion-variance across consecutive frames.
+
+    Returns: {tool, status, blinks|pose_diff, method, risk}
     """
     if not frames or len(frames) < 2:
         return {
@@ -279,9 +291,29 @@ def check_liveness(frames: list) -> dict:
             "blinks": 0,
             "method": "none",
             "risk": "HIGH",
-            "msg": "Single frame or empty input provided. Blink/motion detection requires a video sequence."
+            "msg": "Need at least 2 frames for liveness detection.",
         }
 
+    # ── 3-Pose mode ─────────────────────────────────────────────────────────
+    if len(frames) <= 4:
+        try:
+            grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(float) for f in frames]
+            diffs = [np.abs(grays[i + 1] - grays[i]).mean() for i in range(len(grays) - 1)]
+            max_diff = float(max(diffs))
+            POSE_DIFF_THRESHOLD = 3.0   # mean pixel change that proves real head movement
+            passed = max_diff >= POSE_DIFF_THRESHOLD
+            return {
+                "tool":      "liveness",
+                "status":    "pass" if passed else "fail",
+                "pose_diff": round(max_diff, 4),
+                "method":    "pose_variance",
+                "risk":      "LOW" if passed else "HIGH",
+            }
+        except Exception as exc:
+            logger.error("check_liveness (pose mode) failed: %s", exc)
+            return {"tool": "liveness", "status": "error", "msg": str(exc)}
+
+    # ── Video / many-frame mode ──────────────────────────────────────────────
     try:
         blinks, method = 0, "motion_variance"
         try:
@@ -313,16 +345,20 @@ def check_liveness(frames: list) -> dict:
                         below = 0
             method = "dlib_EAR"
 
-        except (ImportError, FileNotFoundError) as e:
-            # Motion variance fallback — a live face produces micro-movement; a photo does not.
+        except (ImportError, FileNotFoundError):
             grays    = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(float) for f in frames]
-            diffs    = [np.abs(grays[i+1] - grays[i]).mean() for i in range(len(grays)-1)]
+            diffs    = [np.abs(grays[i + 1] - grays[i]).mean() for i in range(len(grays) - 1)]
             variance = float(np.var(diffs))
             blinks   = 1 if variance > 0.5 else 0
 
         passed = blinks >= 1
-        return {"tool": "liveness", "status": "pass" if passed else "fail",
-                "blinks": blinks, "method": method, "risk": "LOW" if passed else "HIGH"}
+        return {
+            "tool":   "liveness",
+            "status": "pass" if passed else "fail",
+            "blinks": blinks,
+            "method": method,
+            "risk":   "LOW" if passed else "HIGH",
+        }
 
     except Exception as exc:
         logger.error("check_liveness failed: %s", exc)
