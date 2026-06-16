@@ -29,3 +29,15 @@ data/*.png
 
 # Jupyter Notebook checkpoints
 .ipynb_checkpoints/
+
+# DeepFace model weights (large binary files — download at runtime)
+.deepface/
+
+# Extracted face crops (runtime output)
+extracted_faces/
+
+# Large media / model binaries
+*.h5
+*.mp4
+*.onnx
+*.pb
